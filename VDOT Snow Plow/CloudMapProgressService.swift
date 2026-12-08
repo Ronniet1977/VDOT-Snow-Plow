@@ -7,8 +7,9 @@ final class CloudMapProgressService {
     
     static let shared = CloudMapProgressService()
     
-    private let database =
-    CKContainer.default().publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
     
     private let recordType = "MapProgressReport"
     

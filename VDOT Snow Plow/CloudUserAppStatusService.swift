@@ -14,9 +14,9 @@ final class CloudUserAppStatusService {
     static let shared =
         CloudUserAppStatusService()
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private let recordType =
         "UserAppStatus"

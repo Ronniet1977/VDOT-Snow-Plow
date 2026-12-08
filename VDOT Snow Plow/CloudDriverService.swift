@@ -14,9 +14,9 @@ final class CloudDriverService {
     static let shared =
         CloudDriverService()
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private init() {}
 

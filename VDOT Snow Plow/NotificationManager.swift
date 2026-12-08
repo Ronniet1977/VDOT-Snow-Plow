@@ -16,9 +16,9 @@ final class NotificationManager {
 
     private init() {}
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     // MARK: - Permission
 

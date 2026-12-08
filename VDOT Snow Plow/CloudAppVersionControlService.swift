@@ -14,9 +14,9 @@ final class CloudAppVersionControlService {
     static let shared =
         CloudAppVersionControlService()
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private let recordType =
         "AppVersionControl"

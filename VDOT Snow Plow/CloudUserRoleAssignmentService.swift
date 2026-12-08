@@ -14,9 +14,9 @@ final class CloudUserRoleAssignmentService {
     static let shared =
         CloudUserRoleAssignmentService()
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private let recordType =
         "UserRoleAssignment"

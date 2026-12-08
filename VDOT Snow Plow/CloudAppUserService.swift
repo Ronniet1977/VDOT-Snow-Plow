@@ -14,9 +14,9 @@ final class CloudAppUserService {
     static let shared =
         CloudAppUserService()
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private init() {}
 

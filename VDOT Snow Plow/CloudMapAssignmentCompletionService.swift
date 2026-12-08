@@ -8,8 +8,9 @@ final class CloudMapAssignmentCompletionService {
     static let shared =
     CloudMapAssignmentCompletionService()
     
-    private let database =
-    CKContainer.default().publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
     
     private let recordType =
     "MapAssignmentCompletion"

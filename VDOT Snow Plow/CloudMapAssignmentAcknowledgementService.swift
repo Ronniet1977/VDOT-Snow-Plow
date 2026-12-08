@@ -15,9 +15,9 @@ final class CloudMapAssignmentAcknowledgementService {
 
     private init() {}
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private let recordType =
         "MapAssignmentAcknowledgement"

@@ -7,8 +7,9 @@ final class CloudMapProgressResetService {
     
     static let shared = CloudMapProgressResetService()
     
-    private let database =
-    CKContainer.default().publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
     
     private let recordType = "MapProgressReset"
     

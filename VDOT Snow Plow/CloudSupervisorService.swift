@@ -14,9 +14,9 @@ final class CloudSupervisorService {
     static let shared =
         CloudSupervisorService()
 
-    private let database =
-        CKContainer.default()
-            .publicCloudDatabase
+    private var database: CKDatabase {
+        CKContainer.default().publicCloudDatabase
+    }
 
     private init() {}
 
