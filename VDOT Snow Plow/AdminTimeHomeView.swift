@@ -388,315 +388,205 @@ struct AdminTimeHomeView: View {
         }
     }
         
-    @ViewBuilder
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var confirmSignOut = false
+
+    private var pendingAccessCount: Int {
+        requestStore.requests.filter { request in
+            request.status == "pending" &&
+            !userStore.users.contains { $0.appleUserID == request.appleUserID }
+        }.count
+    }
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 600 : 300), spacing: 14)]
+    }
+
     private var adminHome: some View {
-
         NavigationStack {
-
-            List {
-                
-                Section("Time Control") {
-                    
-                    if appleUser?.role == .admin ||
-                        appleUser?.role == .supervisor {
-                        
-                        NavigationLink {
-                            
-                            AdminStatusBoardView(
-                                driverStore: driverStore,
-                                canEdit: appleUser?.role == .admin,
-                                supervisorCategory:
-                                    appleUser?.role == .supervisor
-                                    ? appleUser?.category
-                                    : nil,
-                                currentUser:
-                                    appleUser,
-                                userStore:
-                                    userStore,
-                                roleAssignmentStore:
-                                    roleAssignmentStore,
-                                inspectionStore:
-                                    inspectionStore
-                            )
-                            
-                        } label: {
-                            
-                            Label(
-                                "Status Board",
-                                systemImage:
-                                    "clock.arrow.circlepath"
-                            )
-                        }
-                    }
-                    
-                    if let appleUser,
-                       (
-                            appleUser.role == .admin ||
-                            appleUser.role == .supervisor
-                       ),
-                       appleUser.isAlsoDriver,
-                       let driverID = appleUser.driverID,
-                       let linkedDriver =
-                            driverStore.drivers.first(
-                                where: {
-                                    $0.id == driverID
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let account = appleUser {
+                        Label(account.name, systemImage: "person.crop.circle")
+                            .foregroundStyle(.secondary)
+                        if account.role == .admin || account.role == .supervisor {
+                            Text("Operations").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                            LazyVGrid(columns: columns, spacing: 14) {
+                                NavigationLink {
+                                    AdminStatusBoardView(
+                                        driverStore: driverStore,
+                                        canEdit: appleUser?.role == .admin,
+                                        supervisorCategory:
+                                            appleUser?.role == .supervisor
+                                            ? appleUser?.category
+                                            : nil,
+                                        currentUser:
+                                            appleUser,
+                                        userStore:
+                                            userStore,
+                                        roleAssignmentStore:
+                                            roleAssignmentStore,
+                                        inspectionStore:
+                                            inspectionStore
+                                    )
+                                } label: {
+                                    tile("Status Board", "Crew hours and map assignments", "clock.fill", .blue)
                                 }
-                            ) {
-
-                        NavigationLink {
-
-                            DriverHomeView(
-                                user: driverUser(
-                                    from: appleUser,
-                                    driverID: linkedDriver.id
-                                ),
-                                driverStore: driverStore,
-                                appleAccountStore: appleAccountStore
-                            )
-
-                        } label: {
-
-                            Label(
-                                "Driver View",
-                                systemImage: "steeringwheel"
-                            )
-                        }
-                    }
-                    
-                    if let appleUser,
-                       (
-                            appleUser.role == .supervisor ||
-                            (
-                                appleUser.role == .admin &&
-                                appleUser.isAlsoSupervisor
-                            )
-                       ) {
-
-                        NavigationLink {
-
-                            SupervisorMapReviewView(
-                                reviewRequestStore:
-                                    reviewRequestStore,
-                                supervisorUser:
-                                    appleUser
-                            )
-
-                        } label: {
-
-                            Label(
-                                "Pending Map Checks",
-                                systemImage:
-                                    "checklist"
-                            )
-                        }
-                    }
-                }
-                
-                
-                if appleUser?.role == .admin {
-                    
-                    Section("Map Progress") {
-                        
-                        NavigationLink {
-                            
-                            AdminMapProgressView(
-                                adminName: appleUser?.name ?? "Unknown Admin"
-                            )
-                            
-                        } label: {
-                            
-                            Label(
-                                "Map Progress",
-                                systemImage: "checkmark.circle.fill"
-                            )
-                        }
-                    }
-                }
-                
-                Section("Crew") {
-                    
-                    if appleUser?.role == .admin {
-                        NavigationLink {
-
-                            CrewDriversView(
-                                store:
-                                    driverStore
-                            )
-
-                        } label: {
-
-                            HStack {
-
-                                Label(
-                                    "Drivers",
-                                    systemImage:
-                                        "person.3"
-                                )
-
-                                Spacer()
-
-                                Text(
-                                    "\(driverStore.drivers.count)"
-                                )
-                                .foregroundStyle(
-                                    .secondary
-                                )
-                            }
-                        }
-
-                        NavigationLink {
-
-                            SupervisorSettingsView(
-                                userStore:
-                                    userStore
-                            )
-
-                        } label: {
-
-                            Label(
-                                "Supervisors",
-                                systemImage:
-                                    "person.2.badge.gearshape"
-                            )
-                        }
-
-                        NavigationLink {
-
-                            AppUsersView(
-                                userAppStatusStore:
-                                    userAppStatusStore,
-                                store:
-                                    userStore,
-                                driverStore:
-                                    driverStore,
-                                supervisorStore:
-                                    supervisorStore,
-                                roleAssignmentStore:
-                                    roleAssignmentStore,
-                                currentAppleUserID:
-                                    appleAccountStore.appleUserID
-                            )
-
-                        } label: {
-
-                            Label(
-                                "Users",
-                                systemImage:
-                                    "person.crop.circle.badge.checkmark"
-                            )
-                        }
-                        
-                        NavigationLink {
-
-                            UserAccessRequestsView(
-                                requestStore: requestStore,
-                                userStore: userStore,
-                                driverStore: driverStore,
-                                supervisorStore: supervisorStore
-                            )
-
-                        } label: {
-
-                            HStack {
-
-                                Label(
-                                    "Access Requests",
-                                    systemImage:
-                                        "person.crop.circle.badge.questionmark"
-                                )
-
-                                Spacer()
-
-                                let pendingCount =
-                                    requestStore.requests
-                                        .filter { request in
-
-                                            request.status == "pending" &&
-
-                                            !userStore.users.contains {
-                                                $0.appleUserID ==
-                                                    request.appleUserID
-                                            }
-                                        }
-                                        .count
-
-                                if pendingCount > 0 {
-
-                                    Text(
-                                        "\(pendingCount)"
-                                    )
-                                    .font(
-                                        .caption.bold()
-                                    )
-                                    .foregroundStyle(
-                                        .white
-                                    )
-                                    .padding(
-                                        .horizontal,
-                                        8
-                                    )
-                                    .padding(
-                                        .vertical,
-                                        4
-                                    )
-                                    .background(
-                                        Color.red
-                                    )
-                                    .clipShape(
-                                        Capsule()
-                                    )
+                                if account.role == .admin {
+                                    NavigationLink {
+                                        AdminMapProgressView(adminName: account.name)
+                                    } label: {
+                                        tile("Map Progress", "See which maps are open or done", "map.fill", .green)
+                                    }
+                                }
+                                if account.role == .supervisor || account.isAlsoSupervisor {
+                                    NavigationLink {
+                                        SupervisorMapReviewView(reviewRequestStore: reviewRequestStore, supervisorUser: account)
+                                    } label: {
+                                        tile("Pending Map Checks", "Review driver requests", "checklist", .orange)
+                                    }
+                                }
+                                if account.isAlsoDriver, let driverID = account.driverID,
+                                   let linkedDriver = driverStore.drivers.first(where: { $0.id == driverID }) {
+                                    NavigationLink {
+                                        DriverHomeView(
+                                            user: driverUser(
+                                                from: account,
+                                                driverID: linkedDriver.id
+                                            ),
+                                            driverStore: driverStore,
+                                            appleAccountStore: appleAccountStore
+                                        )
+                                    } label: {
+                                        tile("Driver View", "Open my assigned maps", "steeringwheel", .indigo)
+                                    }
                                 }
                             }
                         }
-                    }
-                    
-                    HStack {
-                        
-                        Text(
-                            "Active Drivers"
-                        )
-                        
-                        Spacer()
-                        
-                        Text(
-                            "\(driverStore.drivers.filter { $0.isActive }.count)"
-                        )
-                        .foregroundStyle(
-                            .secondary
-                        )
-                    }
-                }
-                
-                Section("Account") {
 
-                    if let appleUser {
+                        Text("Crew").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                            .padding(.top, 8)
+                        Text("\(driverStore.drivers.filter { $0.isActive }.count) active drivers")
+                            .foregroundStyle(.secondary)
+                        if account.role == .admin {
+                            VStack(spacing: 0) {
+                                NavigationLink {
+                                    UserAccessRequestsView(
+                                        requestStore: requestStore,
+                                        userStore: userStore,
+                                        driverStore: driverStore,
+                                        supervisorStore: supervisorStore
+                                    )
+                                } label: {
+                                    row("Access Requests", "person.badge.plus", count: pendingAccessCount)
+                                }
+                                Divider()
+                                NavigationLink {
+                                    CrewDriversView(
+                                        store:
+                                            driverStore
+                                    )
+                                } label: {
+                                    row("Drivers", "person.3", total: driverStore.drivers.count)
+                                }
+                                Divider()
+                                NavigationLink {
+                                    SupervisorSettingsView(
+                                        userStore:
+                                            userStore
+                                    )
+                                } label: {
+                                    row("Supervisors", "person.2.badge.gearshape")
+                                }
+                                Divider()
+                                NavigationLink {
+                                    AppUsersView(
+                                        userAppStatusStore:
+                                            userAppStatusStore,
+                                        store:
+                                            userStore,
+                                        driverStore:
+                                            driverStore,
+                                        supervisorStore:
+                                            supervisorStore,
+                                        roleAssignmentStore:
+                                            roleAssignmentStore,
+                                        currentAppleUserID:
+                                            appleAccountStore.appleUserID
+                                    )
+                                } label: {
+                                    row("Users", "person.crop.circle.badge.checkmark")
+                                }
+                            }
+                            .padding(.horizontal)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                        }
 
-                        HStack {
-
-                            Text("Signed In As")
-
-                            Spacer()
-
-                            Text(appleUser.name)
-                                .foregroundStyle(.secondary)
+                        Button(role: .destructive) {
+                            confirmSignOut = true
+                        } label: {
+                            Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                                .foregroundStyle(.red)
+                                .frame(minHeight: 48)
+                        }
+                        .confirmationDialog("Sign out of \\(account.name)?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                            Button("Sign Out", role: .destructive) { appleAccountStore.signOut() }
+                            Button("Cancel", role: .cancel) {}
                         }
                     }
-
-                    Button(
-                        "Sign Out",
-                        role: .destructive
-                    ) {
-
-                        appleAccountStore.signOut()
-                    }
                 }
+                .buttonStyle(.plain)
+                .frame(maxWidth: 920, alignment: .leading)
+                .padding()
+                .frame(maxWidth: .infinity)
             }
-            .navigationTitle(
-                "Admin Time"
-            )
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle(appleUser?.role == .supervisor ? "Supervisor Dashboard" : "Admin Dashboard")
         }
     }
-    
+
+    private func tile(_ title: String, _ detail: String, _ icon: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(color)
+                    .frame(width: 42, height: 42)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }
+            .accessibilityHidden(true)
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.leading)
+        .padding()
+        .frame(maxWidth: .infinity, minHeight: 138, alignment: .topLeading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .contentShape(Rectangle())
+    }
+
+    private func row(_ title: String, _ icon: String, count: Int = 0, total: Int? = nil) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(.blue).frame(width: 30).accessibilityHidden(true)
+            Text(title)
+            Spacer()
+            if count > 0 {
+                Text("\\(count)").font(.subheadline.bold()).foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.red, in: Capsule())
+                    .accessibilityLabel("\\(count) pending")
+            }
+            if let total {
+                Text("\\(total)").foregroundStyle(.secondary)
+            }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
+        .frame(minHeight: 56)
+        .contentShape(Rectangle())
+    }
+
     private func driverUser(
         from user: AppUser,
         driverID: UUID
@@ -707,4 +597,3 @@ struct AdminTimeHomeView: View {
         return copy
     }
 }
-
