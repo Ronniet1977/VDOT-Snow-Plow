@@ -175,55 +175,16 @@ final class AdminStormStore:
         }
     }
 
-    func endStorm() {
-
-        guard
-            let activeStormID,
-            let index =
-                storms.firstIndex(
-                    where: {
-                        $0.id ==
-                            activeStormID
-                    }
-                )
-        else {
-            return
+    func endStorm(id: UUID, at date: Date) async throws {
+        guard var storm = activeStorm, storm.id == id else {
+            throw CocoaError(.userCancelled)
         }
-
-        storms[index].end =
-            Date()
-
-        let finishedStorm =
-            storms[index]
-
-        self.activeStormID =
-            nil
-
+        storm.end = date
+        try await cloud.saveStorm(storm, isActive: false)
+        if let index = storms.firstIndex(where: { $0.id == id }) {
+            storms[index] = storm
+        }
+        if activeStormID == id { activeStormID = nil }
         save()
-
-        Task {
-
-            do {
-
-                try await cloud
-                    .saveStorm(
-                        finishedStorm,
-                        isActive:
-                            false
-                    )
-
-                print(
-                    "☁️ Admin storm ended:",
-                    finishedStorm.name
-                )
-
-            } catch {
-
-                print(
-                    "❌ Admin storm end upload failed:",
-                    error
-                )
-            }
-        }
     }
 }

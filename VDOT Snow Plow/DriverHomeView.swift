@@ -22,9 +22,8 @@ struct DriverHomeView: View {
         DriverStatusStore()
 
     @StateObject private var mapAssignmentStore =
-        DriverMapAssignmentStore()
-    @StateObject private var completionStore =
-    MapAssignmentCompletionStore()
+        DriverMapAssignmentStore.shared
+    @State private var progressError: String?
     @StateObject private var mapProgressStore =
     MapProgressStore()
     @State private var isSavingMapProgress = false
@@ -77,6 +76,11 @@ struct DriverHomeView: View {
 
             List {
 
+                MapSyncWarning(store: mapAssignmentStore)
+                if mapProgressStore.refreshFailed {
+                    Label("Road progress may be out of date. Pull down to retry.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
                 Section("Driver") {
 
                     Text(user.name)
@@ -147,28 +151,16 @@ struct DriverHomeView: View {
             }
             
             .navigationTitle("My Snow Plow")
-            .onAppear {
-                Task {
-                    await reviewRequestStore.syncFromCloud()
-                    await inspectionStore.syncFromCloud()
-                    await acknowledgementStore.syncFromCloud()
-                }
+            .onChange(of: mapAssignmentStore.activeAssignments) { _, _ in
+                recommendedMap = nil
             }
-            
-            .refreshable {
-                
-                await mapAssignmentStore.syncFromCloud()
-                
-                await completionStore.syncFromCloud()
-                
-                await acknowledgementStore.syncFromCloud()
-                
-                await reviewRequestStore.syncFromCloud()
-                
-                await inspectionStore.syncFromCloud()
-                
-                await mapProgressStore.syncFromCloud()
-            }
+            .refreshable { await refreshDriver() }
+            .alert("Road progress could not be saved", isPresented: Binding(
+                get: { progressError != nil },
+                set: { if !$0 { progressError = nil } }
+            )) {
+                Button("OK") { progressError = nil }
+            } message: { Text(progressError ?? "") }
             .alert(
                 "Acknowledgement Failed",
                 isPresented: Binding(
@@ -198,122 +190,38 @@ struct DriverHomeView: View {
                         )
                 }
 
-                // Initial load only
-                await mapAssignmentStore
-                    .syncFromCloud()
-                
-                await completionStore
-                    .syncFromCloud()
-                
-                await mapProgressStore
-                    .syncFromCloud()
-
-                await acknowledgementStore
-                    .syncFromCloud()
-                
-                await reviewRequestStore
-                    .syncFromCloud()
-                
-                await inspectionStore
-                    .syncFromCloud()
+                await refreshDriver()
             }
-            .onChange(of: scenePhase) { _, newPhase in
-                
-                guard newPhase == .active else {
-                    return
-                }
-                
-                Task {
-                    await reviewRequestStore.syncFromCloud()
-                    await inspectionStore.syncFromCloud()
-                }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await refreshDriver(includeAssignments: false) } }
             }
-            .onReceive(
-                NotificationCenter.default.publisher(
-                    for: UIApplication.didBecomeActiveNotification
-                )
-            ) { _ in
-                
+            .onReceive(NotificationCenter.default.publisher(for: .mapAssignmentNotificationReceived)) { _ in
                 Task {
-                    await mapAssignmentStore.syncFromCloud()
-                    await completionStore.syncFromCloud()
-                    
-                    await mapProgressStore.syncFromCloud()
-                    
-                    await reviewRequestStore.syncFromCloud()
-                    
-                    await inspectionStore.syncFromCloud()
-                }
-            }
-            .onReceive(
-                NotificationCenter.default.publisher(
-                    for:
-                        .mapAssignmentNotificationReceived
-                )
-            ) { _ in
-
-                Task {
-
-                    guard let driver
-                    else {
-                        return
-                    }
-
-                    let previousActiveCount =
-                        mapAssignmentStore
-                            .assignments
-                            .filter {
-                                $0.driverID ==
-                                    driver.id &&
-                                !$0.isCompleted
-                            }
-                            .count
-
-                    print(
-                        "🔄 Refreshing driver map assignments after push"
-                    )
-
-                    for attempt in 1...4 {
-
-                        await mapAssignmentStore
-                            .syncFromCloud()
-
-                        let activeCount =
-                            mapAssignmentStore
-                                .assignments
-                                .filter {
-                                    $0.driverID ==
-                                        driver.id &&
-                                    !$0.isCompleted
-                                }
-                                .count
-
-                        print(
-                            "🚜 Active driver maps:",
-                            activeCount,
-                            "attempt:",
-                            attempt
-                        )
-
-                        if activeCount !=
-                            previousActiveCount {
-
-                            print(
-                                "✅ Driver map assignments updated"
-                            )
-
-                            break
-                        }
-
-                        try? await Task.sleep(
-                            for: .seconds(2)
-                        )
+                    let before = mapAssignmentStore.activeAssignments
+                    for attempt in 0..<4 {
+                        await mapAssignmentStore.syncFromCloud()
+                        if mapAssignmentStore.activeAssignments != before { break }
+                        if attempt < 3 { try? await Task.sleep(for: .seconds(2)) }
                     }
                 }
             }
         }
     }
-    
+
+    private func refreshDriver(includeAssignments: Bool = true) async {
+        if includeAssignments { await mapAssignmentStore.syncFromCloud() }
+        await acknowledgementStore.syncFromCloud()
+        await reviewRequestStore.syncFromCloud()
+        await inspectionStore.syncFromCloud()
+        await mapProgressStore.syncFromCloud()
+    }
+
+    private func activeMaps(for driver: CrewDriver) -> [DriverMapAssignment] {
+        mapAssignmentStore.activeAssignments
+            .filter { $0.driverID == driver.id }
+            .sorted { $0.assignedAt < $1.assignedAt }
+    }
+
     private func statusSection(
         for driver: CrewDriver
     ) -> some View {
@@ -345,19 +253,7 @@ struct DriverHomeView: View {
         for driver: CrewDriver
     ) -> some View {
 
-        let assignments =
-        mapAssignmentStore.assignments
-            .filter { assignment in
-                
-                assignment.driverID == driver.id &&
-                !assignment.isCompleted &&
-                !completionStore.isCompleted(
-                    assignmentID: assignment.id
-                )
-            }
-            .sorted {
-                $0.assignedAt < $1.assignedAt
-            }
+        let assignments = activeMaps(for: driver)
 
         return Section("Assigned Maps") {
 
@@ -506,7 +402,7 @@ struct DriverHomeView: View {
                             } else {
                                 
                                 Label(
-                                    "Supervisor check requested",
+                                    "Waiting for supervisor check",
                                     systemImage: "person.badge.clock"
                                 )
                                 .font(.caption)
@@ -559,12 +455,7 @@ struct DriverHomeView: View {
             return
         }
 
-        let assignments =
-            mapAssignmentStore.assignments
-                .filter {
-                    $0.driverID == driver.id &&
-                    !$0.isCompleted
-                }
+        let assignments = activeMaps(for: driver)
 
         guard assignments.count > 1
         else {
@@ -633,6 +524,11 @@ struct DriverHomeView: View {
             }
         }
 
+        guard activeMaps(for: driver) == assignments else {
+            isFindingClosestMap = false
+            recommendedMap = nil
+            return
+        }
         recommendedMap =
             AssignedMapRoutingService
                 .shared
@@ -806,20 +702,8 @@ struct DriverHomeView: View {
         for driver: CrewDriver
     ) -> some View {
 
-        let assignments =
-        mapAssignmentStore.assignments
-            .filter { assignment in
-                
-                assignment.driverID == driver.id &&
-                !assignment.isCompleted &&
-                !completionStore.isCompleted(
-                    assignmentID: assignment.id
-                )
-            }
-            .sorted {
-                $0.assignedAt < $1.assignedAt
-            }
-        
+        let assignments = activeMaps(for: driver)
+
         let selectedAssignment =
             assignments.first {
                 $0.id == selectedAssignmentID
@@ -917,26 +801,27 @@ struct DriverHomeView: View {
                     
                     Divider()
                     
-                    Text("Road Progress")
+                    Text("Road Progress · Map \(assignment.mapNumber)")
                         .font(.headline)
                     
                     let progress = mapProgressStore.currentProgress(
                         stormID: assignment.stormID,
                         mapNumber: assignment.mapNumber,
-                        driverID: driver.id
+                        driverID: driver.id,
+                        since: assignment.assignedAt
                     )
                     
                     if progress?.roadsOpened == true {
                         
                         Label(
-                            "Every road opened ✅",
+                            "Every road opened",
                             systemImage: "checkmark.circle.fill"
                         )
                         .foregroundStyle(.blue)
                         
                     } else {
                         
-                        Text("Did you open every road?")
+                        Text("1 of 2 · Did you open every road?")
                             .font(.subheadline)
                         
                         
@@ -960,10 +845,11 @@ struct DriverHomeView: View {
                                             stormID: assignment.stormID,
                                             mapNumber: assignment.mapNumber,
                                             driverID: driver.id,
-                                            resetVersion: 0
+                                            resetVersion: 0,
+                                            since: assignment.assignedAt
                                         )
                                 } catch {
-                                    print("❌ Roads opened error:", error)
+                                    progressError = error.localizedDescription
                                 }
                             }
                             
@@ -985,14 +871,14 @@ struct DriverHomeView: View {
                     if progress?.curbToCurbComplete == true {
                         
                         Label(
-                            "Curb to curb complete ✅",
+                            "Curb to curb complete",
                             systemImage: "checkmark.circle.fill"
                         )
                         .foregroundStyle(.green)
                         
                     } else if progress?.roadsOpened == true {
                         
-                        Text("Is every road curb to curb?")
+                        Text("2 of 2 · Is every road curb to curb?")
                             .font(.subheadline)
                         
                         
@@ -1016,10 +902,11 @@ struct DriverHomeView: View {
                                             stormID: assignment.stormID,
                                             mapNumber: assignment.mapNumber,
                                             driverID: driver.id,
-                                            resetVersion: 0
+                                            resetVersion: 0,
+                                            since: assignment.assignedAt
                                         )
                                 } catch {
-                                    print("❌ Curb to curb error:", error)
+                                    progressError = error.localizedDescription
                                 }
                             }
                             

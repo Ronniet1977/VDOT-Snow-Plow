@@ -15,7 +15,7 @@ struct SupervisorMapReviewView: View {
     @StateObject private var inspectionStore =
         MapReviewInspectionStore()
     @StateObject private var mapAssignmentStore =
-        DriverMapAssignmentStore()
+        DriverMapAssignmentStore.shared
 
     let supervisorUser: AppUser
 
@@ -23,6 +23,8 @@ struct SupervisorMapReviewView: View {
 
         List {
 
+            MapSyncWarning(store: mapAssignmentStore)
+            let activeIDs = Set(mapAssignmentStore.activeAssignments.map(\.id))
             let pending =
                 reviewRequestStore.requests
                     .filter { request in
@@ -32,16 +34,7 @@ struct SupervisorMapReviewView: View {
                             return false
                         }
 
-                        let assignment =
-                            mapAssignmentStore
-                                .assignments
-                                .first {
-                                    $0.id ==
-                                        request.assignmentID
-                                }
-
-                        return assignment?
-                            .completedAt == nil
+                        return activeIDs.contains(request.assignmentID)
                     }
                     .sorted {
                         $0.requestedAt <
@@ -217,74 +210,18 @@ struct SupervisorMapReviewView: View {
             "Map Checks"
         )
         .task {
-
-            await reviewRequestStore
-                .syncFromCloud()
-
-            await inspectionStore
-                .syncFromCloud()
-            
-            await mapAssignmentStore
-                .syncFromCloud()
-            
-            await NotificationManager
-                .shared
-                .subscribeForMapAssignmentUpdates()
+            await refreshChecks()
+            await NotificationManager.shared.subscribeForMapAssignmentUpdates()
         }
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for:
-                    .mapAssignmentChangedNotificationReceived
-            )
-        ) { _ in
-
-            Task {
-
-                print(
-                    "🔄 Refreshing assignments after finish"
-                )
-
-                for attempt in 1...4 {
-
-                    let previousCompletedCount =
-                        mapAssignmentStore
-                            .assignments
-                            .filter {
-                                $0.completedAt != nil
-                            }
-                            .count
-
-                    await mapAssignmentStore
-                        .syncFromCloud()
-
-                    let newCompletedCount =
-                        mapAssignmentStore
-                            .assignments
-                            .filter {
-                                $0.completedAt != nil
-                            }
-                            .count
-
-                    if newCompletedCount >
-                        previousCompletedCount {
-
-                        print(
-                            "✅ Finished assignment visible on attempt",
-                            attempt
-                        )
-
-                        break
-                    }
-
-                    try? await Task.sleep(
-                        for:
-                            .seconds(2)
-                    )
-                }
-            }
-        }
+        .refreshable { await refreshChecks() }
     }
-    
+
+    private func refreshChecks() async {
+        await mapAssignmentStore.syncFromCloud()
+        await reviewRequestStore.syncFromCloud()
+        await inspectionStore.syncFromCloud()
+    }
+
     private func progressRank(
         _ progress: MapReviewProgress
     ) -> Int {

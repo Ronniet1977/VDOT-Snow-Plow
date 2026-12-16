@@ -690,6 +690,31 @@ final class NotificationManager {
         }
     }
     
+    func subscribeForMapCompletions() async {
+        let id = "MapCompletionCreatedV1"
+        do {
+            do {
+                _ = try await database.subscription(for: id)
+                return
+            } catch let error as CKError where error.code == .unknownItem {
+                // Register once for new completion records.
+            }
+            let subscription = CKQuerySubscription(
+                recordType: "MapAssignmentCompletion",
+                predicate: NSPredicate(value: true),
+                subscriptionID: id,
+                options: [.firesOnRecordCreation]
+            )
+            let info = CKSubscription.NotificationInfo()
+            info.shouldSendContentAvailable = true
+            info.category = "MAP_ASSIGNMENT_CHANGED"
+            subscription.notificationInfo = info
+            try await database.save(subscription)
+        } catch {
+            print("Map completion subscription failed:", error)
+        }
+    }
+
     func subscribeForMapAssignmentUpdates() async {
 
         let subscriptionID =

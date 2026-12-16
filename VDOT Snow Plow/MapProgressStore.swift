@@ -5,6 +5,7 @@ import Combine
 @MainActor
 final class MapProgressStore: ObservableObject {
     
+    @Published private(set) var refreshFailed = false
     @Published var reports: [MapProgressReport] = []
     @Published var resets: [MapProgressReset] = []
     
@@ -25,6 +26,7 @@ final class MapProgressStore: ObservableObject {
             let fetchedResets =
             try await resetCloud.fetchResets()
             
+            refreshFailed = false
             reports = fetchedReports
             resets = fetchedResets
             
@@ -37,6 +39,7 @@ final class MapProgressStore: ObservableObject {
             )
             
         } catch {
+            refreshFailed = true
             print(
                 "❌ Map progress sync failed:",
                 error
@@ -68,7 +71,8 @@ final class MapProgressStore: ObservableObject {
         stormID: UUID,
         mapNumber: String,
         driverID: UUID,
-        resetVersion: Int
+        resetVersion: Int,
+        since: Date
     ) async throws {
         
         try await refreshBeforeConfirmation()
@@ -76,7 +80,8 @@ final class MapProgressStore: ObservableObject {
         guard currentProgress(
             stormID: stormID,
             mapNumber: mapNumber,
-            driverID: driverID
+            driverID: driverID,
+            since: since
         )?.roadsOpened != true else {
             
             print("✅ Roads already confirmed")
@@ -103,7 +108,8 @@ final class MapProgressStore: ObservableObject {
         stormID: UUID,
         mapNumber: String,
         driverID: UUID,
-        resetVersion: Int
+        resetVersion: Int,
+        since: Date
     ) async throws {
         
         try await refreshBeforeConfirmation()
@@ -111,7 +117,8 @@ final class MapProgressStore: ObservableObject {
         guard let latest = currentProgress(
             stormID: stormID,
             mapNumber: mapNumber,
-            driverID: driverID
+            driverID: driverID,
+            since: since
         ), latest.roadsOpened else {
             return
         }
@@ -167,28 +174,8 @@ final class MapProgressStore: ObservableObject {
     // MARK: - Overall Map Status
     
     
-    func mapStage(
-        stormID: UUID,
-        mapNumber: String,
-        assignedDriverIDs: [UUID],
-        resetVersion: Int
-    ) -> MapProgressStage {
-        
-        let driverIDs = Set(assignedDriverIDs)
-        
-        guard !driverIDs.isEmpty else {
-            return .notStarted
-        }
-        
-        let stages = driverIDs.map { driverID in
-            
-            currentProgress(
-                stormID: stormID,
-                mapNumber: mapNumber,
-                driverID: driverID
-            )?.stage ?? .notStarted
-        }
-        
+    func mapStage(_ stages: [MapProgressStage]) -> MapProgressStage {
+        guard !stages.isEmpty else { return .notStarted }
         if stages.allSatisfy({ $0 == .done }) {
             return .done
         }
@@ -227,7 +214,8 @@ final class MapProgressStore: ObservableObject {
     func currentProgress(
         stormID: UUID,
         mapNumber: String,
-        driverID: UUID
+        driverID: UUID,
+        since: Date
     ) -> MapProgressReport? {
         
         let resetDate = latestResetDate(
@@ -241,6 +229,7 @@ final class MapProgressStore: ObservableObject {
                 report.stormID == stormID &&
                 report.mapNumber == mapNumber &&
                 report.driverID == driverID &&
+                report.updatedAt >= since &&
                 (
                     resetDate == nil ||
                     report.updatedAt > resetDate!

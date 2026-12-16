@@ -56,7 +56,7 @@ struct AdminStatusBoardView: View {
     @StateObject private var acknowledgementStore =
         MapAssignmentAcknowledgementStore()
     @StateObject private var mapAssignmentStore =
-    DriverMapAssignmentStore()
+    DriverMapAssignmentStore.shared
     
     @StateObject private var completionStore =
     MapAssignmentCompletionStore()
@@ -86,6 +86,7 @@ struct AdminStatusBoardView: View {
         false
     @State private var stormShareURL: URL?
     @State private var showingStormShare = false
+    @State private var isEndingStorm = false
     @State private var finishMapError: String?
     @State private var finishingMapIDs: Set<UUID> = []
     
@@ -506,13 +507,6 @@ struct AdminStatusBoardView: View {
                                     driverID: driver.id,
                                     stormID: stormID
                                 )
-                                .filter { assignment in
-                                    
-                                    !completionStore.isCompleted(
-                                        assignmentID: assignment.id
-                                    )
-                                }
-                                
                             } ?? [],
                         
                         onAssignMap: {
@@ -547,10 +541,9 @@ struct AdminStatusBoardView: View {
                             }
                             
                             // Extra safety: Supervisor must have marked Done.
-                            guard inspectionStore.inspections.contains(where: {
-                                $0.assignmentID == assignment.id &&
-                                $0.progress == .done
-                            }) else {
+                            guard inspectionStore.inspections
+                                .filter({ $0.assignmentID == assignment.id })
+                                .max(by: { $0.checkedAt < $1.checkedAt })?.progress == .done else {
                                 finishMapError =
                                 "Supervisor must mark Map \(assignment.mapNumber) Done before finishing."
                                 return
@@ -741,12 +734,22 @@ struct AdminStatusBoardView: View {
         .navigationTitle(
             "Status Board"
         )
+        .disabled(isEndingStorm)
+        .overlay {
+            if isEndingStorm {
+                ProgressView("Closing storm…")
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            MapSyncWarning(store: mapAssignmentStore)
+                .frame(maxWidth: .infinity)
+                .background(.regularMaterial)
+        }
         .refreshable {
             
             await mapAssignmentStore.syncFromCloud()
-            
-            await completionStore.syncFromCloud()
-            
             await acknowledgementStore.syncFromCloud()
             
             await inspectionStore.syncFromCloud()
@@ -756,7 +759,7 @@ struct AdminStatusBoardView: View {
             print("✅ Status Board refreshed")
         }
         .alert(
-            "Could Not Finish Map",
+            "Unable to Finish",
             isPresented: Binding(
                 get: { finishMapError != nil },
                 set: {
@@ -777,8 +780,7 @@ struct AdminStatusBoardView: View {
             await mapAssignmentStore
                 .syncFromCloud()
             
-            await completionStore
-                .syncFromCloud()
+            await inspectionStore.syncFromCloud()
 
             await acknowledgementStore
                 .syncFromCloud()
@@ -811,20 +813,38 @@ struct AdminStatusBoardView: View {
 
                 Task {
 
+                    guard !isEndingStorm else { return }
+                    guard finishingMapIDs.isEmpty else {
+                        finishMapError = "Wait for the map to finish saving, then try again."
+                        return
+                    }
+                    isEndingStorm = true
+                    defer { isEndingStorm = false }
                     guard let storm =
                         stormStore.activeStorm
                     else {
                         return
                     }
 
+                    guard await mapAssignmentStore.syncFromCloud(),
+                          stormStore.activeStormID == stormID else {
+                        finishMapError = "Storm remains open. Refresh the board and try again."
+                        return
+                    }
                     let stormEnd =
                         Date()
 
-                    // Close Push / Standby / Broke clocks first.
-                    statusStore
-                        .endAllActiveBlocks(
-                            for: stormID
-                        )
+                    // Prepare a report without closing local clocks if export fails.
+                    let reportBlocks = statusStore.blocks.map { block in
+                        var copy = block
+                        if copy.stormID == stormID && copy.endTime == nil { copy.endTime = stormEnd }
+                        return copy
+                    }
+                    let reportMaps = mapAssignmentStore.reportAssignments.map { item in
+                        var copy = item
+                        if copy.stormID == stormID && copy.completedAt == nil { copy.completedAt = stormEnd }
+                        return copy
+                    }
 
                     var exportURL: URL?
 
@@ -844,9 +864,9 @@ struct AdminStatusBoardView: View {
                                 users:
                                     userStore.users,
                                 blocks:
-                                    statusStore.blocks,
+                                    reportBlocks,
                                 assignments:
-                                    mapAssignmentStore.assignments,
+                                    reportMaps,
                                 acknowledgements:
                                     acknowledgementStore.acknowledgements,
                                 inspections:
@@ -863,18 +883,30 @@ struct AdminStatusBoardView: View {
 
                     } catch {
 
-                        print(
-                            "❌ Storm CSV failed:",
-                            error
-                        )
+                        finishMapError = "Report failed. Storm remains open. \(error.localizedDescription)"
+                        return
                     }
 
-                    await mapAssignmentStore
-                        .finishAssignments(
-                            for: stormID
+                    do {
+                        try await mapAssignmentStore.finishAssignments(
+                            for: stormID, at: stormEnd, completedBy: currentUser?.name ?? "Admin"
                         )
+                    } catch {
+                        finishMapError = "Storm remains open. Some maps may already be closed. Refresh and retry. \(error.localizedDescription)"
+                        return
+                    }
+                    guard stormStore.activeStormID == stormID else {
+                        finishMapError = "The active storm changed. Refresh the board."
+                        return
+                    }
+                    do {
+                        try await stormStore.endStorm(id: stormID, at: stormEnd)
+                    } catch {
+                        finishMapError = "Maps closed. Storm closure was not confirmed. Refresh before retrying. \(error.localizedDescription)"
+                        return
+                    }
+                    statusStore.endAllActiveBlocks(for: stormID, at: stormEnd)
 
-                    stormStore.endStorm()
 
                     if let exportURL {
 
@@ -890,7 +922,7 @@ struct AdminStatusBoardView: View {
         } message: {
 
             Text(
-                "This will end the current storm. We will add assignment archiving and map-drawing cleanup next."
+                "This closes all active maps and driver clocks for this storm and prepares the CSV report."
             )
         }
         .onReceive(
@@ -1463,6 +1495,7 @@ private struct DriverStatusCard: View {
                                         systemName:
                                             "message.fill"
                                     )
+                                    .accessibilityLabel("Message supervisor")
                                 }
                                 .buttonStyle(
                                     .bordered

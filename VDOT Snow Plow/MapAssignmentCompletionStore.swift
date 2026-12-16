@@ -54,6 +54,7 @@ final class MapAssignmentCompletionStore: ObservableObject {
         try await cloud.fetchCompletions()
         
         completions = cloudCompletions
+        DriverMapAssignmentStore.shared.include(cloudCompletions)
         
         guard !isCompleted(
             assignmentID: assignment.id
@@ -75,6 +76,7 @@ final class MapAssignmentCompletionStore: ObservableObject {
         try await cloud.saveCompletion(completion)
         
         // Update the screen after CloudKit confirms.
+        DriverMapAssignmentStore.shared.include([completion])
         completions.append(completion)
         
         print(

@@ -3,9 +3,11 @@ import SwiftUI
 
 struct AdminMapProgressView: View {
     let adminName: String
+    @ObservedObject var driverStore: CrewDriverStore
+    @Environment(\.scenePhase) private var phase
     
     @StateObject private var assignmentStore =
-    DriverMapAssignmentStore()
+    DriverMapAssignmentStore.shared
     
     @StateObject private var progressStore =
     MapProgressStore()
@@ -25,11 +27,18 @@ struct AdminMapProgressView: View {
     @State private var clearError: String?
     
     private var activeAssignments: [DriverMapAssignment] {
-        assignmentStore.assignments.filter {
-            !$0.isCompleted
-        }
+        assignmentStore.activeAssignments
     }
-    
+
+    private func driverName(_ id: UUID) -> String {
+        driverStore.drivers.first { $0.id == id }?.name ?? "Driver • \(id.uuidString.prefix(6))"
+    }
+
+    private func stage(for id: UUID, on map: MapProgressGroup) -> MapProgressStage {
+        progressStore.currentProgress(stormID: map.stormID, mapNumber: map.mapNumber,
+                                      driverID: id, since: map.starts[id] ?? .distantPast)?.stage ?? .notStarted
+    }
+
     private var mapGroups: [MapProgressGroup] {
         
         let grouped = Dictionary(
@@ -47,9 +56,7 @@ struct AdminMapProgressView: View {
             MapProgressGroup(
                 stormID: key.stormID,
                 mapNumber: key.mapNumber,
-                driverIDs: Array(
-                    Set(assignments.map(\.driverID))
-                )
+                starts: Dictionary(assignments.map { ($0.driverID, $0.assignedAt) }, uniquingKeysWith: { max($0, $1) })
             )
         }
         .sorted {
@@ -69,13 +76,8 @@ struct AdminMapProgressView: View {
         
         mapGroups.filter { map in
             
-            let stage = progressStore.mapStage(
-                stormID: map.stormID,
-                mapNumber: map.mapNumber,
-                assignedDriverIDs: map.driverIDs,
-                resetVersion: 0
-            )
-            
+            let stage = progressStore.mapStage(map.driverIDs.map { self.stage(for: $0, on: map) })
+
             let matchesFilter: Bool
             
             switch selectedFilter {
@@ -114,59 +116,20 @@ struct AdminMapProgressView: View {
 
             Section {
                 
-                HStack {
-                    Text("Map #")
-                        .fontWeight(.bold)
-                    
-                    Spacer()
-                    
-                    Text("Open or Done")
-                        .fontWeight(.bold)
+                MapSyncWarning(store: assignmentStore)
+                if progressStore.refreshFailed {
+                    Label("Progress may be out of date. Pull down to retry.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
                 }
-                
+                if filteredMapGroups.isEmpty && !isLoading && !assignmentStore.refreshFailed {
+                    ContentUnavailableView(
+                        mapGroups.isEmpty ? "No active maps" : "No matching maps",
+                        systemImage: "map",
+                        description: Text(mapGroups.isEmpty ? "Pull down to check for assignments." : "Try another number or select All.")
+                    )
+                }
                 ForEach(filteredMapGroups) { map in
-                    
-                    let stage = progressStore.mapStage(
-                        stormID: map.stormID,
-                        mapNumber: map.mapNumber,
-                        assignedDriverIDs: map.driverIDs,
-                        resetVersion: 0
-                    )
-                    
-                    HStack {
-                        
-                        Text("Map \(map.mapNumber)")
-                            .fontWeight(.semibold)
-                        
-                        Spacer()
-                        
-                        Label(
-                            stage.rawValue,
-                            systemImage:
-                                stage == .done
-                            ? "checkmark.circle.fill"
-                            : "circle.fill"
-                        )
-                    }
-                    .foregroundStyle(
-                        stage == .notStarted
-                        ? Color.primary
-                        : Color.white
-                    )
-                    .padding(12)
-                    .background(
-                        stage == .done
-                        ? Color.green
-                        : stage == .openedUp
-                        ? Color.blue
-                        : Color.white
-                    )
-                    .clipShape(
-                        RoundedRectangle(
-                            cornerRadius: 10
-                        )
-                    )
-                    .listRowBackground(Color.clear)
+                    progressRow(map)
                     .swipeActions(edge: .trailing) {
                         
                         Button("Clear", role: .destructive) {
@@ -182,7 +145,7 @@ struct AdminMapProgressView: View {
             prompt: "Search Map Number"
         )
         .confirmationDialog(
-            "Clear Map Progress?",
+            "Clear progress for Map \(mapToClear?.mapNumber ?? "")?",
             isPresented: Binding(
                 get: { mapToClear != nil },
                 set: { if !$0 { mapToClear = nil } }
@@ -243,14 +206,54 @@ struct AdminMapProgressView: View {
                 ProgressView("Loading map progress...")
             }
         }
-        .task {
-            await refresh()
+        .task(id: phase) {
+            if phase == .active { await refresh() }
         }
         .refreshable {
             await refresh()
         }
     }
     
+    private func progressRow(_ map: MapProgressGroup) -> some View {
+        let ids = map.driverIDs.sorted { driverName($0) < driverName($1) }
+        let stages = ids.map { self.stage(for: $0, on: map) }
+        let stage = progressStore.mapStage(stages)
+        let opened = stages.filter { $0 != .notStarted }.count
+        let done = stages.filter { $0 == .done }.count
+        return DisclosureGroup {
+            ForEach(ids, id: \.self) { id in
+                LabeledContent(driverName(id), value: self.stage(for: id, on: map).rawValue)
+                    .font(.subheadline)
+            }
+            Button("Clear entire map", role: .destructive) { mapToClear = map }
+                .buttonStyle(.bordered)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Map \(map.mapNumber)").font(.headline)
+                Text(stage == .notStarted && opened > 0 ? "Waiting for drivers" : stage.rawValue)
+                    .font(.subheadline.bold())
+                Text("Opened \(opened)/\(ids.count)   •   Curb to curb \(done)/\(ids.count)")
+                    .font(.subheadline)
+            }
+        }
+        .tint(stage == .notStarted ? Color.black : Color.white)
+        .foregroundStyle(stage == .notStarted ? Color.black : Color.white)
+        .padding(12)
+        .background(
+            stage == .done
+            ? Color(red: 0.02, green: 0.42, blue: 0.23)
+            : stage == .openedUp
+            ? Color(red: 0.04, green: 0.32, blue: 0.68)
+            : Color.white
+        )
+        .clipShape(
+            RoundedRectangle(
+                cornerRadius: 10
+            )
+        )
+        .listRowBackground(Color.clear)
+    }
+
     private func refresh() async {
         
         isLoading = true
@@ -274,7 +277,8 @@ private struct MapProgressGroup: Identifiable {
     
     let stormID: UUID
     let mapNumber: String
-    let driverIDs: [UUID]
+    let starts: [UUID: Date]
+    var driverIDs: [UUID] { Array(starts.keys) }
     
     var id: String {
         "\(stormID.uuidString)-\(mapNumber)"

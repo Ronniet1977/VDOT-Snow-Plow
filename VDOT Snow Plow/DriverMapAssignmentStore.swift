@@ -1,10 +1,47 @@
 import Foundation
+import CloudKit
 import SwiftUI
 import Combine
 
 @MainActor
 final class DriverMapAssignmentStore: ObservableObject {
     
+    static let shared = DriverMapAssignmentStore()
+    @Published private(set) var refreshFailed = false
+    @Published private var completionDates: [UUID: Date] = [:]
+    private let datesFile = "MapCompletionDates.json"
+    private var revision = 0
+    private var refreshTask: Task<Bool, Never>?
+
+    // Completion records are append-only. Preserve confirmed finishes during
+    // CloudKit query delays and use the earliest finish for duplicate records.
+    func include(_ records: [MapAssignmentCompletion]) {
+        var dates = completionDates
+        for record in records {
+            dates[record.assignmentID] = min(dates[record.assignmentID] ?? .distantFuture, record.completedAt)
+        }
+        guard dates != completionDates else { return }
+        completionDates = dates
+        LocalStore.shared.save(dates, fileName: datesFile)
+    }
+
+    func completionDate(for item: DriverMapAssignment) -> Date? {
+        [item.completedAt, completionDates[item.id]].compactMap { $0 }.min()
+    }
+
+    var activeAssignments: [DriverMapAssignment] {
+        assignments.filter { completionDate(for: $0) == nil }
+    }
+
+    // Only the report gets projected dates. Never rewrite another owner's record.
+    var reportAssignments: [DriverMapAssignment] {
+        assignments.map { item in
+            var copy = item
+            copy.completedAt = completionDate(for: item)
+            return copy
+        }
+    }
+
     @Published var assignments:
     [DriverMapAssignment] = []
     
@@ -15,6 +52,7 @@ final class DriverMapAssignmentStore: ObservableObject {
         CloudDriverMapAssignmentService.shared
     
     init() {
+        completionDates = LocalStore.shared.load([UUID: Date].self, fileName: datesFile, defaultValue: [:])
         load()
     }
     
@@ -28,6 +66,7 @@ final class DriverMapAssignmentStore: ObservableObject {
     }
     
     func save() {
+        revision += 1
         LocalStore.shared.save(
             assignments,
             fileName: fileName
@@ -39,7 +78,7 @@ final class DriverMapAssignmentStore: ObservableObject {
         stormID: UUID
     ) -> [DriverMapAssignment] {
         
-        assignments.filter {
+        activeAssignments.filter {
             $0.driverID == driverID &&
             $0.stormID == stormID &&
             $0.completedAt == nil
@@ -52,7 +91,7 @@ final class DriverMapAssignmentStore: ObservableObject {
         mapNumber: String
     ) {
         
-        let alreadyAssigned = assignments.contains { assignment in
+        let alreadyAssigned = activeAssignments.contains { assignment in
             
             assignment.driverID == driverID &&
             assignment.stormID == stormID &&
@@ -130,7 +169,8 @@ final class DriverMapAssignmentStore: ObservableObject {
         // CloudKit must confirm before changing local state.
         try await cloud.saveAssignment(updated)
         
-        assignments[index] = updated
+        guard let current = assignments.firstIndex(where: { $0.id == updated.id }) else { return }
+        assignments[current] = updated
         save()
         
         print(
@@ -179,60 +219,47 @@ final class DriverMapAssignmentStore: ObservableObject {
         }
     }
     
-    func syncFromCloud() async {
+    @discardableResult
+    func syncFromCloud() async -> Bool {
+        if let refreshTask { return await refreshTask.value }
+        let task = Task { await self.fetchSnapshot() }
+        refreshTask = task
+        defer { refreshTask = nil }
+        return await task.value
+    }
 
+    private func fetchSnapshot() async -> Bool {
+        let start = revision
         do {
-
-            let cloudAssignments =
-                try await cloud
-                    .fetchAssignments()
-
-            assignments =
-                cloudAssignments
-
+            let items = try await cloud.fetchAssignments()
+            let records = try await CloudMapAssignmentCompletionService.shared.fetchCompletions()
+            try Task.checkCancellation()
+            include(records)
+            guard revision == start else { refreshFailed = true; return false }
+            assignments = items
             save()
-
-            print(
-                "☁️ Map assignments synced:",
-                assignments.count
-            )
-
+            refreshFailed = false
+            return true
         } catch {
-
-            print(
-                "❌ Map assignment sync failed:",
-                error
-            )
+            if !Task.isCancelled && revision == start { refreshFailed = true }
+            return false
         }
     }
-    
+
     func reassignDriver(
         from oldDriverID: UUID,
         to newDriverID: UUID
     ) async {
 
-        for index in assignments.indices {
-
-            guard
-                assignments[index].driverID ==
-                    oldDriverID
-            else {
-                continue
-            }
-
-            assignments[index].driverID =
-                newDriverID
-
-            let updated =
-                assignments[index]
-
+        for item in assignments where item.driverID == oldDriverID {
+            var updated = item
+            updated.driverID = newDriverID
             do {
-
-                try await cloud
-                    .saveAssignment(
-                        updated
-                    )
-
+                try await cloud.saveAssignment(updated)
+                if let index = assignments.firstIndex(where: { $0.id == item.id && $0.driverID == oldDriverID }) {
+                    assignments[index].driverID = newDriverID
+                    save()
+                }
                 print(
                     "🔄 Reassigned map",
                     updated.mapNumber,
@@ -252,61 +279,30 @@ final class DriverMapAssignmentStore: ObservableObject {
         save()
     }
     
-    func finishAssignments(
-        for stormID: UUID
-    ) async {
-
-        let activeAssignments =
-            assignments.filter {
-                $0.stormID == stormID &&
-                $0.completedAt == nil
-            }
-
-        for assignment in activeAssignments {
-
-            guard let index =
-                assignments.firstIndex(
-                    where: {
-                        $0.id == assignment.id
-                    }
+    func finishAssignments(for stormID: UUID, at date: Date, completedBy: String) async throws {
+        for item in activeAssignments where item.stormID == stormID {
+            var updated = item
+            updated.completedAt = date
+            do {
+                try await cloud.saveAssignment(updated)
+            } catch let error as CKError where error.code == .permissionFailure {
+                // A different admin may own the assignment. Use the same
+                // completion record as the status board's Finish action.
+                let completion = MapAssignmentCompletion(
+                    assignmentID: item.id, driverID: item.driverID, stormID: stormID,
+                    mapNumber: item.mapNumber, completedBy: completedBy, completedAt: date
                 )
-            else {
+                try await CloudMapAssignmentCompletionService.shared.saveCompletion(completion)
+                include([completion])
                 continue
             }
-
-            assignments[index].completedAt =
-                Date()
-
-            let updated =
-                assignments[index]
-
-            do {
-
-                try await cloud
-                    .saveAssignment(
-                        updated
-                    )
-
-                print(
-                    "✅ Storm map finished:",
-                    updated.mapNumber
-                )
-
-            } catch {
-
-                print(
-                    "❌ Storm map finish failed:",
-                    updated.mapNumber,
-                    error
-                )
+            if let index = assignments.firstIndex(where: { $0.id == item.id }) {
+                assignments[index].completedAt = date
+                save()
             }
         }
-
-        save()
     }
-    
-    
-    
+
     func assignMapSafely(
         driverID: UUID,
         stormID: UUID,
@@ -324,10 +320,8 @@ final class DriverMapAssignmentStore: ObservableObject {
             .shared
             .fetchCompletions()
         
-        let completedIDs = Set(
-            completions.map(\.assignmentID)
-        )
-        
+        include(completions)
+
         // Check for an existing unfinished assignment.
         let alreadyAssigned = cloudAssignments.contains {
             assignment in
@@ -335,8 +329,7 @@ final class DriverMapAssignmentStore: ObservableObject {
             assignment.driverID == driverID &&
             assignment.stormID == stormID &&
             assignment.mapNumber == mapNumber &&
-            !assignment.isCompleted &&
-            !completedIDs.contains(assignment.id)
+            completionDate(for: assignment) == nil
         }
         
         guard !alreadyAssigned else {
@@ -359,7 +352,9 @@ final class DriverMapAssignmentStore: ObservableObject {
         try await cloud.saveAssignment(assignment)
         
         // Update the local assignments.
-        assignments.append(assignment)
+        if !assignments.contains(where: { $0.id == assignment.id }) {
+            assignments.append(assignment)
+        }
         save()
         
         print(
@@ -371,3 +366,20 @@ final class DriverMapAssignmentStore: ObservableObject {
     }
 }
 
+
+struct MapSyncWarning: View {
+    @ObservedObject var store: DriverMapAssignmentStore
+
+    var body: some View {
+        if store.refreshFailed {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Assignments may be out of date", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Button("Retry assignment sync") {
+                    Task { _ = await store.syncFromCloud() }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+}

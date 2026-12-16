@@ -159,10 +159,10 @@ final class DriverStatusStore: ObservableObject {
     }
     
     func endAllActiveBlocks(
-        for stormID: UUID
+        for stormID: UUID, at date: Date = Date()
     ) {
 
-        let now = Date()
+        let now = date
 
         for index in blocks.indices {
 

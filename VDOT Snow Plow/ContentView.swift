@@ -11,7 +11,7 @@ struct ContentView: View {
     AppleAccountStore()
     
     @StateObject private var mapAssignmentStore =
-    DriverMapAssignmentStore()
+    DriverMapAssignmentStore.shared
     @StateObject private var versionControlStore =
     AppVersionControlStore()
     
@@ -39,7 +39,7 @@ struct ContentView: View {
         
         let hasActiveAssignment =
         mapAssignmentStore
-            .assignments
+            .activeAssignments
             .contains {
                 $0.driverID == driverID &&
                 $0.completedAt == nil
@@ -96,6 +96,19 @@ struct ContentView: View {
                     }
                     .tabItem { Label("Settings", systemImage: "gear") }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: .mapAssignmentChangedNotificationReceived)) { _ in
+                    Task {
+                        let before = mapAssignmentStore.activeAssignments.map(\.id)
+                        for attempt in 0..<4 {
+                            await mapAssignmentStore.syncFromCloud()
+                            if before != mapAssignmentStore.activeAssignments.map(\.id) { break }
+                            if attempt < 3 { try? await Task.sleep(for: .seconds(2)) }
+                        }
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    Task { _ = await mapAssignmentStore.syncFromCloud() }
+                }
                 .task(
                     id:
                         appleAccountStore
@@ -112,8 +125,7 @@ struct ContentView: View {
                                 .appleUserID
                         )
                     
-                    await mapAssignmentStore
-                        .syncFromCloud()
+                    await mapAssignmentStore.syncFromCloud()
                 }
             }
         }

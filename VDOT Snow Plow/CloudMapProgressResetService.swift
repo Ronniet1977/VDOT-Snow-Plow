@@ -67,11 +67,12 @@ final class CloudMapProgressResetService {
         func appendResults(
             _ matches:
             [(CKRecord.ID, Result<CKRecord, Error>)]
-        ) {
+        ) throws {
             
             for (_, result) in matches {
                 
-                guard case .success(let record) = result,
+                let record = try result.get()
+                guard
                       let id = UUID(
                         uuidString: record.recordID.recordName
                       ),
@@ -117,7 +118,7 @@ final class CloudMapProgressResetService {
             resultsLimit: 200
         )
         
-        appendResults(firstPage.matchResults)
+        try appendResults(firstPage.matchResults)
         
         var cursor = firstPage.queryCursor
         
@@ -128,7 +129,7 @@ final class CloudMapProgressResetService {
                 resultsLimit: 200
             )
             
-            appendResults(nextPage.matchResults)
+            try appendResults(nextPage.matchResults)
             
             cursor = nextPage.queryCursor
         }

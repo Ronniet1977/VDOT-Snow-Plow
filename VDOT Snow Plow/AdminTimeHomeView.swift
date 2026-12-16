@@ -110,6 +110,8 @@ struct AdminTimeHomeView: View {
                 return
             }
             
+            await NotificationManager.shared.subscribeForMapCompletions()
+
             await userAppStatusStore
                 .syncFromCloud()
 
@@ -434,7 +436,7 @@ struct AdminTimeHomeView: View {
                                 }
                                 if account.role == .admin {
                                     NavigationLink {
-                                        AdminMapProgressView(adminName: account.name)
+                                        AdminMapProgressView(adminName: account.name, driverStore: driverStore)
                                     } label: {
                                         tile("Map Progress", "See which maps are open or done", "map.fill", .green)
                                     }
