@@ -83,100 +83,95 @@ final class CloudMapReviewInspectionService {
                     )
             )
 
-        let result =
-            try await database.records(
-                matching:
-                    query
-            )
-
         var inspections:
             [MapReviewInspection] = []
 
-        for (_, matchResult)
-        in result.matchResults {
+        var page = try await database.records(matching: query, resultsLimit: 200)
+        while true {
+            for (_, match) in page.matchResults {
+                let record = try match.get()
+                guard
+                    let id =
+                        UUID(
+                            uuidString:
+                                record.recordID
+                                    .recordName
+                        ),
 
-            guard
-                case .success(
-                    let record
-                ) = matchResult,
+                    let requestIDString =
+                        record["requestID"]
+                            as? String,
 
-                let id =
-                    UUID(
-                        uuidString:
-                            record.recordID
-                                .recordName
-                    ),
+                    let requestID =
+                        UUID(
+                            uuidString:
+                                requestIDString
+                        ),
 
-                let requestIDString =
-                    record["requestID"]
-                        as? String,
+                    let assignmentIDString =
+                        record["assignmentID"]
+                            as? String,
 
-                let requestID =
-                    UUID(
-                        uuidString:
-                            requestIDString
-                    ),
+                    let assignmentID =
+                        UUID(
+                            uuidString:
+                                assignmentIDString
+                        ),
 
-                let assignmentIDString =
-                    record["assignmentID"]
-                        as? String,
+                    let supervisorUserIDString =
+                        record["supervisorUserID"]
+                            as? String,
 
-                let assignmentID =
-                    UUID(
-                        uuidString:
-                            assignmentIDString
-                    ),
+                    let supervisorUserID =
+                        UUID(
+                            uuidString:
+                                supervisorUserIDString
+                        ),
 
-                let supervisorUserIDString =
-                    record["supervisorUserID"]
-                        as? String,
+                    let mapNumber =
+                        record["mapNumber"]
+                            as? String,
 
-                let supervisorUserID =
-                    UUID(
-                        uuidString:
-                            supervisorUserIDString
-                    ),
+                    let progressRaw =
+                        record["progress"]
+                            as? String,
 
-                let mapNumber =
-                    record["mapNumber"]
-                        as? String,
+                    let progress =
+                        MapReviewProgress(
+                            rawValue:
+                                progressRaw
+                        ),
 
-                let progressRaw =
-                    record["progress"]
-                        as? String,
+                    let checkedAt =
+                        record["checkedAt"]
+                            as? Date
 
-                let progress =
-                    MapReviewProgress(
-                        rawValue:
-                            progressRaw
-                    ),
+                else {
+                    continue
+                }
 
-                let checkedAt =
-                    record["checkedAt"]
-                        as? Date
-
-            else {
-                continue
-            }
-
-            inspections.append(
-                MapReviewInspection(
-                    id:
-                        id,
-                    requestID:
-                        requestID,
-                    assignmentID:
-                        assignmentID,
-                    supervisorUserID:
-                        supervisorUserID,
-                    mapNumber:
-                        mapNumber,
-                    progress:
-                        progress,
-                    checkedAt:
-                        checkedAt
+                inspections.append(
+                    MapReviewInspection(
+                        id:
+                            id,
+                        requestID:
+                            requestID,
+                        assignmentID:
+                            assignmentID,
+                        supervisorUserID:
+                            supervisorUserID,
+                        mapNumber:
+                            mapNumber,
+                        progress:
+                            progress,
+                        checkedAt:
+                            checkedAt
+                    )
                 )
-            )
+            }
+            guard let cursor = page.queryCursor else { break }
+            try Task.checkCancellation()
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 200)
         }
 
         return inspections.sorted {

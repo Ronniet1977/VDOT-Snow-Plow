@@ -91,71 +91,63 @@ final class CloudAdminStormService {
                     )
             )
 
-        let result =
-            try await database.records(
-                matching:
-                    query
-            )
-
         var storms:
             [(Storm, Bool)] = []
 
-        for (_, match)
-        in result.matchResults {
+        var page = try await database.records(matching: query, resultsLimit: 200)
+        while true {
+            for (_, match) in page.matchResults {
+                let record = try match.get()
+                guard
+                    let id =
+                        UUID(
+                            uuidString:
+                                record.recordID
+                                    .recordName
+                        ),
+                    let name =
+                        record["name"]
+                        as? String,
+                    let start =
+                        record["start"]
+                        as? Date
+                else {
+                    continue
+                }
 
-            guard case .success(
-                let record
-            ) = match
-            else {
-                continue
-            }
-
-            guard
-                let id =
-                    UUID(
-                        uuidString:
-                            record.recordID
-                                .recordName
-                    ),
-                let name =
-                    record["name"]
-                    as? String,
-                let start =
-                    record["start"]
+                let end =
+                    record["end"]
                     as? Date
-            else {
-                continue
+
+                let isActive =
+                    (
+                        record["isActive"]
+                        as? NSNumber
+                    )?.boolValue
+                    ?? false
+
+                let storm =
+                    Storm(
+                        id:
+                            id,
+                        name:
+                            name,
+                        start:
+                            start,
+                        end:
+                            end
+                    )
+
+                storms.append(
+                    (
+                        storm,
+                        isActive
+                    )
+                )
             }
-
-            let end =
-                record["end"]
-                as? Date
-
-            let isActive =
-                (
-                    record["isActive"]
-                    as? NSNumber
-                )?.boolValue
-                ?? false
-
-            let storm =
-                Storm(
-                    id:
-                        id,
-                    name:
-                        name,
-                    start:
-                        start,
-                    end:
-                        end
-                )
-
-            storms.append(
-                (
-                    storm,
-                    isActive
-                )
-            )
+            guard let cursor = page.queryCursor else { break }
+            try Task.checkCancellation()
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 200)
         }
 
         return storms

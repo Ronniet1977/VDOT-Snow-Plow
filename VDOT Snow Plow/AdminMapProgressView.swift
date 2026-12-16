@@ -12,6 +12,10 @@ struct AdminMapProgressView: View {
     @StateObject private var progressStore =
     MapProgressStore()
     
+    @State private var currentStorm: Storm?
+    @State private var checks: [UUID: MapReviewInspection] = [:]
+    @State private var historyError: String?
+    @State private var refreshID = UUID()
     @State private var isLoading = true
     
     @State private var selectedFilter: MapProgressFilter = .all
@@ -21,6 +25,7 @@ struct AdminMapProgressView: View {
         case all = "All"
         case openedUp = "Opened Up"
         case done = "Done"
+        case finished = "Finished"
     }
     
     @State private var mapToClear: MapProgressGroup?
@@ -87,6 +92,8 @@ struct AdminMapProgressView: View {
                 matchesFilter = stage == .openedUp
             case .done:
                 matchesFilter = stage == .done
+            case .finished:
+                matchesFilter = false
             }
             
             let query = searchText.trimmingCharacters(
@@ -114,26 +121,30 @@ struct AdminMapProgressView: View {
             .pickerStyle(.segmented)
             .listRowBackground(Color.clear)
 
-            Section {
+            MapSyncWarning(store: assignmentStore)
+            if selectedFilter == .finished {
+                finishedSection
+            } else {
+                Section {
                 
-                MapSyncWarning(store: assignmentStore)
-                if progressStore.refreshFailed {
-                    Label("Progress may be out of date. Pull down to retry.", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                }
-                if filteredMapGroups.isEmpty && !isLoading && !assignmentStore.refreshFailed {
-                    ContentUnavailableView(
-                        mapGroups.isEmpty ? "No active maps" : "No matching maps",
-                        systemImage: "map",
-                        description: Text(mapGroups.isEmpty ? "Pull down to check for assignments." : "Try another number or select All.")
-                    )
-                }
-                ForEach(filteredMapGroups) { map in
-                    progressRow(map)
-                    .swipeActions(edge: .trailing) {
+                    if progressStore.refreshFailed {
+                        Label("Progress may be out of date. Pull down to retry.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                    if filteredMapGroups.isEmpty && !isLoading && !assignmentStore.refreshFailed {
+                        ContentUnavailableView(
+                            mapGroups.isEmpty ? "No active maps" : "No matching maps",
+                            systemImage: "map",
+                            description: Text(mapGroups.isEmpty ? "Pull down to check for assignments." : "Try another number or select All.")
+                        )
+                    }
+                    ForEach(filteredMapGroups) { map in
+                        progressRow(map)
+                        .swipeActions(edge: .trailing) {
                         
-                        Button("Clear", role: .destructive) {
-                            mapToClear = map
+                            Button("Clear", role: .destructive) {
+                                mapToClear = map
+                            }
                         }
                     }
                 }
@@ -209,6 +220,9 @@ struct AdminMapProgressView: View {
         .task(id: phase) {
             if phase == .active { await refresh() }
         }
+        .onChange(of: selectedFilter) { _, _ in
+            Task { await refresh() }
+        }
         .refreshable {
             await refresh()
         }
@@ -254,14 +268,138 @@ struct AdminMapProgressView: View {
         .listRowBackground(Color.clear)
     }
 
+    @ViewBuilder
+    private var finishedSection: some View {
+        if let historyError {
+            Label(historyError, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+            Button("Retry") { Task { await refresh() } }
+        }
+        if let storm = currentStorm {
+            let passes = FinishedPass.history(assignmentStore.reportAssignments, stormID: storm.id)
+            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let visible = passes.filter {
+                query.isEmpty || $0.mapNumber.localizedCaseInsensitiveContains(query)
+            }
+            Section {
+                if visible.isEmpty && !isLoading && historyError == nil && !assignmentStore.refreshFailed {
+                    ContentUnavailableView(
+                        passes.isEmpty ? "No finished maps yet" : "No matching maps",
+                        systemImage: "checkmark.seal",
+                        description: Text(passes.isEmpty
+                            ? "Maps appear here after an admin finishes every driver’s assignment."
+                            : "Try another map number.")
+                    )
+                }
+                ForEach(visible) { pass in
+                    finishedRow(pass)
+                }
+            } header: {
+                Text(storm.name)
+            }
+        } else if !isLoading && historyError == nil {
+            ContentUnavailableView("No active storm", systemImage: "cloud.snow")
+        }
+    }
+
+    private func finishedRow(_ pass: FinishedPass) -> some View {
+        DisclosureGroup {
+            ForEach(pass.items) { item in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(driverName(item.driverID)).font(.headline)
+                    if let check = checks[item.id] {
+                        Text(check.progress == .done ? "Supervisor approved" : "Supervisor check: \(check.progress.rawValue)")
+                    } else {
+                        Text("Supervisor check unavailable")
+                    }
+                    if let date = item.completedAt {
+                        Text(date.formatted(date: .abbreviated, time: .shortened))
+                        if assignmentStore.recordedFinishDate(item.id) == date,
+                           let name = assignmentStore.finishers[item.id], !name.isEmpty {
+                            Text("Finished by \(name)")
+                        } else {
+                            Text("Finisher unavailable")
+                        }
+                    }
+                }
+                .font(.subheadline)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Map \(pass.mapNumber) · Pass \(pass.number)", systemImage: "checkmark.seal.fill")
+                    .font(.headline)
+                Text("Finished \(pass.end.formatted(date: .abbreviated, time: .shortened))")
+                Text(pass.items.map { driverName($0.driverID) }.joined(separator: ", "))
+                    .font(.subheadline)
+            }
+        }
+        .tint(.white)
+        .foregroundStyle(.white)
+        .listRowBackground(Color(red: 0.34, green: 0.17, blue: 0.56))
+    }
+
     private func refresh() async {
-        
+        let token = UUID()
+        refreshID = token
         isLoading = true
-        
+        defer { if refreshID == token { isLoading = false } }
         await assignmentStore.syncFromCloud()
-        await progressStore.syncFromCloud()
-        
-        isLoading = false
+        if selectedFilter != .finished {
+            await progressStore.syncFromCloud()
+            return
+        }
+        do {
+            let storms = try await CloudAdminStormService.shared.fetchStorms()
+            guard token == refreshID else { return }
+            currentStorm = storms.first { $0.isActive && $0.storm.end == nil }?.storm
+            historyError = nil
+            guard currentStorm != nil else { checks = [:]; return }
+            let inspections = try await CloudMapReviewInspectionService.shared.fetchInspections()
+            guard token == refreshID else { return }
+            checks = Dictionary(inspections.map { ($0.assignmentID, $0) },
+                                uniquingKeysWith: { $0.checkedAt > $1.checkedAt ? $0 : $1 })
+        } catch {
+            if token == refreshID {
+                historyError = "Storm or approval details may be out of date."
+            }
+        }
+    }
+}
+
+// Build 45 has no pass ID. Overlapping assignments form one pass.
+// A later assignment starts a fresh pass once all previous drivers finish.
+private struct FinishedPass: Identifiable {
+    let id: UUID
+    let mapNumber: String
+    let number: Int
+    let items: [DriverMapAssignment]
+    let end: Date
+
+    static func history(_ assignments: [DriverMapAssignment], stormID: UUID) -> [FinishedPass] {
+        let groups = Dictionary(grouping: assignments.filter { $0.stormID == stormID }, by: \.mapNumber)
+        var result: [FinishedPass] = []
+        for (map, rows) in groups {
+            var batch: [DriverMapAssignment] = []
+            var until = Date.distantPast
+            var number = 1
+            let ordered = rows.sorted {
+                if $0.assignedAt == $1.assignedAt { return $0.id.uuidString < $1.id.uuidString }
+                return $0.assignedAt < $1.assignedAt
+            }
+            for item in ordered {
+                if let first = batch.first, item.assignedAt >= until {
+                    result.append(FinishedPass(id: first.id, mapNumber: map, number: number, items: batch, end: until))
+                    number += 1
+                    batch.removeAll()
+                }
+                batch.append(item)
+                until = max(until, item.completedAt ?? .distantFuture)
+            }
+            if let first = batch.first, until != .distantFuture {
+                result.append(FinishedPass(id: first.id, mapNumber: map, number: number, items: batch, end: until))
+            }
+        }
+        return result.sorted { $0.end > $1.end }
     }
 }
 

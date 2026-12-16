@@ -9,6 +9,7 @@ final class DriverMapAssignmentStore: ObservableObject {
     static let shared = DriverMapAssignmentStore()
     @Published private(set) var refreshFailed = false
     @Published private var completionDates: [UUID: Date] = [:]
+    @Published private(set) var finishers: [UUID: String] = [:]
     private let datesFile = "MapCompletionDates.json"
     private var revision = 0
     private var refreshTask: Task<Bool, Never>?
@@ -17,13 +18,22 @@ final class DriverMapAssignmentStore: ObservableObject {
     // CloudKit query delays and use the earliest finish for duplicate records.
     func include(_ records: [MapAssignmentCompletion]) {
         var dates = completionDates
+        var names = finishers
         for record in records {
-            dates[record.assignmentID] = min(dates[record.assignmentID] ?? .distantFuture, record.completedAt)
+            let id = record.assignmentID
+            let previous = dates[id] ?? .distantFuture
+            if record.completedAt < previous || (record.completedAt == previous && names[id] == nil) {
+                dates[id] = record.completedAt
+                names[id] = record.completedBy
+            }
         }
+        if names != finishers { finishers = names }
         guard dates != completionDates else { return }
         completionDates = dates
         LocalStore.shared.save(dates, fileName: datesFile)
     }
+
+    func recordedFinishDate(_ id: UUID) -> Date? { completionDates[id] }
 
     func completionDate(for item: DriverMapAssignment) -> Date? {
         [item.completedAt, completionDates[item.id]].compactMap { $0 }.min()
