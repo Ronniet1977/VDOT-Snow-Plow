@@ -445,14 +445,9 @@ struct AdminTimeHomeView: View {
                                         tile("Map Progress", "See which maps are open or done", "map.fill", .green)
                                     }
                                     NavigationLink {
-                                        TimekeeperSummaryView(driverStore: driverStore)
+                                        TimekeeperSummaryView(driverStore: driverStore, admin: account)
                                     } label: {
                                         tile("Timekeeper Summary", "Individual daily and storm timesheets", "list.clipboard", .teal)
-                                    }
-                                    NavigationLink {
-                                        TimekeeperSharingPilotView(admin: account)
-                                    } label: {
-                                        tile("Clock Sharing Test", "Test-only private iCloud sharing", "lock.icloud", .orange)
                                     }
                                 }
                                 if account.role == .supervisor || account.isAlsoSupervisor {

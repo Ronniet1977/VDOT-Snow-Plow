@@ -91,6 +91,17 @@ struct AdminStatusBoardView: View {
     @State private var finishingMapIDs: Set<UUID> = []
     
     
+    @State private var clockActionError: String?
+    private var canManageTimes: Bool {
+        canEdit && currentUser?.role == .admin && currentUser?.isActive == true
+    }
+    private var clocksAvailable: Bool {
+        canManageTimes && statusStore.isReady
+    }
+    private var canChangeClocks: Bool {
+        clocksAvailable && !statusStore.isBusy && stormStore.activeStormID.map { statusStore.knownStormIDs.contains($0) && !statusStore.sealedStormIDs.contains($0) } == true
+    }
+
     private let supervisorPhone =
     ""
     
@@ -185,9 +196,10 @@ struct AdminStatusBoardView: View {
             
             let block =
             statusStore.activeBlock(
-                for: driver.id
+                for: driver.id, stormID: stormStore.activeStormID
             )
             
+            guard clocksAvailable else { return true }
             switch statusFilter {
                 
             case .all:
@@ -284,6 +296,26 @@ struct AdminStatusBoardView: View {
     var body: some View {
         
         List {
+            if canManageTimes {
+                Section {
+                    if statusStore.isBusy { ProgressView("Synchronizing shared clocks…") }
+                    if let message = statusStore.errorMessage {
+                        Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    } else if let last = statusStore.lastSync {
+                        Text("Shared clocks · updated \(last.formatted(date: .omitted, time: .standard))").font(.caption)
+                    } else {
+                        Text("Waiting for shared clock data.").foregroundStyle(.secondary)
+                    }
+                    if let id = stormStore.activeStormID, statusStore.isReady && !statusStore.knownStormIDs.contains(id) {
+                        Label("New storm not yet confirmed. Refresh shared clocks.", systemImage: "icloud.and.arrow.down").foregroundStyle(.orange)
+                    }
+                    if let id = stormStore.activeStormID, statusStore.sealedStormIDs.contains(id) {
+                        Label("Clocks closed. Finish ending the storm.", systemImage: "lock").foregroundStyle(.orange)
+                    }
+                    Button("Refresh Shared Clocks") { Task { await refreshClocks() } }
+                        .disabled(statusStore.isBusy)
+                }
+            }
             Section("Current Storm") {
                 
                 if let storm =
@@ -315,7 +347,7 @@ struct AdminStatusBoardView: View {
                         }
                     }
                     
-                    if canEdit {
+                    if canManageTimes {
 
                         Button(
                             "End Storm",
@@ -325,6 +357,7 @@ struct AdminStatusBoardView: View {
                             showingEndStormConfirmation =
                                 true
                         }
+                        .disabled(!clocksAvailable || statusStore.isBusy)
                     }
                     
                 } else {
@@ -334,12 +367,8 @@ struct AdminStatusBoardView: View {
                     )
                     .foregroundStyle(.secondary)
                     
-                    Button(
-                        "Start New Storm"
-                    ) {
-                        
-                        showingNewStorm =
-                        true
+                    if canManageTimes {
+                        Button("Start New Storm") { showingNewStorm = true }
                     }
                 }
             }
@@ -400,8 +429,7 @@ struct AdminStatusBoardView: View {
                 }
                 .pickerStyle(.segmented)
 
-                if crewGroupFilter != .all &&
-                    canEdit {
+                if crewGroupFilter != .all && canManageTimes {
 
                     HStack {
 
@@ -429,11 +457,12 @@ struct AdminStatusBoardView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(
-                        filteredActiveDrivers.isEmpty
+                        filteredActiveDrivers.isEmpty || !canChangeClocks
                     )
                 }
             }
             
+            if clocksAvailable {
             Picker(
                 "Status",
                 selection: $statusFilter
@@ -448,6 +477,7 @@ struct AdminStatusBoardView: View {
                 }
             }
             .pickerStyle(.segmented)
+            }
             
             if activeDrivers.isEmpty {
                 
@@ -473,12 +503,15 @@ struct AdminStatusBoardView: View {
 
                         canEdit:
                             canEdit,
+                        showClock: clocksAvailable,
+                        canChangeClock: canChangeClocks,
 
                         activeBlock:
                             statusStore
                                 .activeBlock(
                                     for:
-                                        driver.id
+                                        driver.id,
+                                    stormID: stormStore.activeStormID
                                 ),
                         totals:
                             stormStore.activeStormID.map {
@@ -621,55 +654,15 @@ struct AdminStatusBoardView: View {
                                 )
                         },
                         
-                        onPush: {
-                            
-                            if let stormID =
-                                stormStore.activeStormID {
-                                
-                                statusStore.changeStatus(
-                                    driverID: driver.id,
-                                    stormID: stormID,
-                                    to: .push
-                                )
-                            }
-                        },
-                        onStandby: {
-                            
-                            if let stormID =
-                                stormStore.activeStormID {
-                                
-                                statusStore.changeStatus(
-                                    driverID: driver.id,
-                                    stormID: stormID,
-                                    to: .standby
-                                )
-                            }
-                        },
-                        onBroke: {
-                            
-                            if let stormID =
-                                stormStore.activeStormID {
-                                
-                                statusStore.changeStatus(
-                                    driverID: driver.id,
-                                    stormID: stormID,
-                                    to: .broke
-                                )
-                            }
-                        },
-                        onOffDuty: {
-                            
-                            statusStore
-                                .offDuty(
-                                    driverID:
-                                        driver.id
-                                )
-                        },
+                        onPush: { changeClocks([driver.id], to: .push) },
+                        onStandby: { changeClocks([driver.id], to: .standby) },
+                        onBroke: { changeClocks([driver.id], to: .broke) },
+                        onOffDuty: { changeClocks([driver.id], to: nil) },
                         inspections:
                             inspectionStore.inspections
                     )
                     
-                    if canEdit {
+                    if clocksAvailable {
 
                         Button {
 
@@ -689,7 +682,7 @@ struct AdminStatusBoardView: View {
                 }
             }
             
-            if activeDrivers.isEmpty == false {
+            if clocksAvailable && activeDrivers.isEmpty == false {
                 
                 Section("Crew Totals") {
                     
@@ -756,6 +749,7 @@ struct AdminStatusBoardView: View {
             
             await stormStore.syncFromCloud()
             
+            await refreshClocks()
             print("✅ Status Board refreshed")
         }
         .alert(
@@ -787,7 +781,20 @@ struct AdminStatusBoardView: View {
             
             await stormStore
                 .syncFromCloud()
+            await refreshClocks()
         }
+        .task {
+            guard canManageTimes else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { break }
+                if !isEndingStorm && !statusStore.isBusy { await refreshClocks() }
+            }
+        }
+        .alert("Clock change not confirmed", isPresented: Binding(
+            get: { clockActionError != nil }, set: { if !$0 { clockActionError = nil } }
+        )) {
+            Button("OK") { clockActionError = nil }
+        } message: { Text(clockActionError ?? "") }
         .alert(
             "End Storm?",
             isPresented:
@@ -813,7 +820,7 @@ struct AdminStatusBoardView: View {
 
                 Task {
 
-                    guard !isEndingStorm else { return }
+                    guard canManageTimes, !isEndingStorm, !statusStore.isBusy else { return }
                     guard finishingMapIDs.isEmpty else {
                         finishMapError = "Wait for the map to finish saving, then try again."
                         return
@@ -831,15 +838,20 @@ struct AdminStatusBoardView: View {
                         finishMapError = "Storm remains open. Refresh the board and try again."
                         return
                     }
-                    let stormEnd =
-                        Date()
-
-                    // Prepare a report without closing local clocks if export fails.
-                    let reportBlocks = statusStore.blocks.map { block in
-                        var copy = block
-                        if copy.stormID == stormID && copy.endTime == nil { copy.endTime = stormEnd }
-                        return copy
+                    // Seal the shared ledger before report/closure. If later
+                    // work fails, retry End Storm using the same sealed timestamp.
+                    guard await statusStore.syncFromCloud(admin: currentUser) else {
+                        finishMapError = "Storm remains open: shared clocks could not be refreshed."
+                        return
                     }
+                    let stormEnd: Date
+                    do {
+                        stormEnd = try await statusStore.sealStorm(stormID, admin: currentUser)
+                    } catch {
+                        finishMapError = "Cannot close shared clocks. Refresh and retry. \(error.localizedDescription)"
+                        return
+                    }
+                    let reportBlocks = statusStore.blocks
                     let reportMaps = mapAssignmentStore.reportAssignments.map { item in
                         var copy = item
                         if copy.stormID == stormID && copy.completedAt == nil { copy.completedAt = stormEnd }
@@ -883,7 +895,7 @@ struct AdminStatusBoardView: View {
 
                     } catch {
 
-                        finishMapError = "Report failed. Storm remains open. \(error.localizedDescription)"
+                        finishMapError = "Report failed. Shared clocks are closed; retry End Storm. \(error.localizedDescription)"
                         return
                     }
 
@@ -905,7 +917,6 @@ struct AdminStatusBoardView: View {
                         finishMapError = "Maps closed. Storm closure was not confirmed. Refresh before retrying. \(error.localizedDescription)"
                         return
                     }
-                    statusStore.endAllActiveBlocks(for: stormID, at: stormEnd)
 
 
                     if let exportURL {
@@ -922,7 +933,7 @@ struct AdminStatusBoardView: View {
         } message: {
 
             Text(
-                "This closes all active maps and driver clocks for this storm and prepares the CSV report."
+                "This first closes shared driver clocks, then closes maps and the storm. If closure fails, retry End Storm; clock time will remain stopped. Reports exclude older device-local hours."
             )
         }
         .onReceive(
@@ -1005,7 +1016,8 @@ struct AdminStatusBoardView: View {
                     driver:
                         driver,
                     statusStore:
-                        statusStore
+                        statusStore,
+                    admin: currentUser
                 )
             }
         }
@@ -1087,37 +1099,30 @@ struct AdminStatusBoardView: View {
         }
     }
     
-    private func setFilteredGroupStatus(
-        _ status: BlockType
-    ) {
-        
-        guard
-            let stormID =
-                stormStore.activeStormID
-        else {
-            return
-        }
-        
-        for driver in filteredActiveDrivers {
-            
-            statusStore.changeStatus(
-                driverID: driver.id,
-                stormID: stormID,
-                to: status
-            )
+    private func refreshClocks() async {
+        guard canManageTimes, !statusStore.isBusy else { return }
+        await statusStore.syncFromCloud(admin: currentUser)
+    }
+
+    private func changeClocks(_ ids: [UUID], to status: BlockType?) {
+        guard canChangeClocks, let stormID = stormStore.activeStormID, !ids.isEmpty else { return }
+        Task {
+            do {
+                try await statusStore.setStatus(driverIDs: ids, stormID: stormID, to: status, admin: currentUser)
+            } catch {
+                clockActionError = error.localizedDescription
+            }
         }
     }
-    
+
+    private func setFilteredGroupStatus(_ status: BlockType) {
+        changeClocks(filteredActiveDrivers.map(\.id), to: status)
+    }
+
     private func setFilteredGroupOffDuty() {
-        
-        for driver in filteredActiveDrivers {
-            
-            statusStore.offDuty(
-                driverID: driver.id
-            )
-        }
+        changeClocks(filteredActiveDrivers.map(\.id), to: nil)
     }
-    
+
     private func effectiveCategory(
         for driver: CrewDriver
     ) -> CrewCategory {
@@ -1234,6 +1239,8 @@ private struct DriverStatusCard: View {
     CrewDriver
     
     let canEdit: Bool
+    let showClock: Bool
+    let canChangeClock: Bool
     
     let activeBlock:
     DriverStatusBlock?
@@ -1341,6 +1348,7 @@ private struct DriverStatusCard: View {
                 
                 Spacer()
                 
+                if showClock {
                 if let activeBlock {
                     
                     VStack(
@@ -1363,6 +1371,7 @@ private struct DriverStatusCard: View {
                     
                     Text("OFF DUTY")
                         .foregroundStyle(.secondary)
+                }
                 }
             }
             
@@ -1520,7 +1529,7 @@ private struct DriverStatusCard: View {
                     }
                 }
             }
-            if canEdit {
+            if showClock {
                 
                 HStack {
                     
@@ -1602,8 +1611,10 @@ private struct DriverStatusCard: View {
                         .buttonStyle(.bordered)
                     }
                 }
+                .disabled(!canChangeClock)
             }
             
+            if showClock {
             VStack(
                 alignment: .leading,
                 spacing: 4
@@ -1619,6 +1630,7 @@ private struct DriverStatusCard: View {
                     "Total \(totalHours, specifier: "%.2f") hrs"
                 )
                 .font(.caption.bold())
+            }
             }
         }
         .padding(

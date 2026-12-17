@@ -18,9 +18,6 @@ struct DriverHomeView: View {
     @ObservedObject var appleAccountStore:
         AppleAccountStore
 
-    @StateObject private var statusStore =
-        DriverStatusStore()
-
     @StateObject private var mapAssignmentStore =
         DriverMapAssignmentStore.shared
     @State private var progressError: String?
@@ -107,10 +104,6 @@ struct DriverHomeView: View {
                     )
                     
                     recommendedMapSection(
-                        for: driver
-                    )
-
-                    statusSection(
                         for: driver
                     )
 
@@ -222,33 +215,6 @@ struct DriverHomeView: View {
             .sorted { $0.assignedAt < $1.assignedAt }
     }
 
-    private func statusSection(
-        for driver: CrewDriver
-    ) -> some View {
-
-        Section("Current Status") {
-
-            if let block =
-                statusStore.activeBlock(
-                    for: driver.id
-                ) {
-
-                Text(block.status.rawValue)
-                    .font(.headline)
-
-                Text(
-                    "Started \(block.startTime.formatted(date: .omitted, time: .shortened))"
-                )
-                .foregroundStyle(.secondary)
-
-            } else {
-
-                Text("OFF DUTY")
-                    .font(.headline)
-            }
-        }
-    }
-    
     private func mapsSection(
         for driver: CrewDriver
     ) -> some View {

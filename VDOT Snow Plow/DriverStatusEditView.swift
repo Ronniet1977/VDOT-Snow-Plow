@@ -8,14 +8,16 @@ struct DriverStatusEditView: View {
     @State private var block:
     DriverStatusBlock
     
+    @State private var isSaving = false
+    @State private var saveError: String?
     let onSave:
-    (DriverStatusBlock) -> Void
+    @MainActor (DriverStatusBlock) async throws -> Void
     
     init(
         block: DriverStatusBlock,
         onSave:
         @escaping
-        (DriverStatusBlock) -> Void
+        @MainActor (DriverStatusBlock) async throws -> Void
     ) {
         
         _block =
@@ -116,6 +118,11 @@ struct DriverStatusEditView: View {
                     }
                 }
             }
+            .disabled(isSaving)
+            .interactiveDismissDisabled(isSaving)
+            .alert("Time change not confirmed", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+                Button("OK") { saveError = nil }
+            } message: { Text(saveError ?? "") }
             .navigationTitle(
                 "Edit Time"
             )
@@ -133,6 +140,7 @@ struct DriverStatusEditView: View {
                         
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
                 
                 ToolbarItem(
@@ -141,17 +149,22 @@ struct DriverStatusEditView: View {
                 ) {
                     
                     Button("Save") {
-                        
-                        onSave(
-                            block
-                        )
-                        
-                        dismiss()
+                        Task {
+                            guard !isSaving else { return }
+                            isSaving = true
+                            defer { isSaving = false }
+                            do {
+                                try await onSave(block)
+                                dismiss()
+                            } catch {
+                                saveError = error.localizedDescription
+                            }
+                        }
                     }
                     .disabled(
-                        block.endTime != nil &&
+                        isSaving || (block.endTime != nil &&
                         block.endTime! <
-                        block.startTime
+                        block.startTime)
                     )
                 }
             }

@@ -6,6 +6,7 @@ struct DriverHistoryView: View {
     
     @ObservedObject var statusStore:
     DriverStatusStore
+    let admin: AppUser?
     
     @State private var selectedBlock:
     DriverStatusBlock?
@@ -55,8 +56,11 @@ struct DriverHistoryView: View {
             }
             
             Section("Time History") {
-                
-                if driverBlocks.isEmpty {
+                if !statusStore.isReady {
+                    Text(statusStore.errorMessage ?? "Refresh shared time records.").foregroundStyle(.orange)
+                    Button("Refresh") { Task { await statusStore.syncFromCloud(admin: admin) } }
+                        .disabled(statusStore.isBusy)
+                } else if driverBlocks.isEmpty {
                     
                     Text(
                         "No time records yet."
@@ -81,10 +85,12 @@ struct DriverHistoryView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .disabled(statusStore.isBusy)
                     }
                 }
             }
         }
+        .refreshable { await statusStore.syncFromCloud(admin: admin) }
         .navigationTitle(
             "Driver History"
         )
@@ -101,9 +107,7 @@ struct DriverHistoryView: View {
                     block
             ) { changedBlock in
                 
-                statusStore.update(
-                    changedBlock
-                )
+                try await statusStore.update(changedBlock, original: block, admin: admin)
             }
         }
     }

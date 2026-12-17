@@ -164,6 +164,9 @@ enum CSVExporter {
 
         var lines: [String] = []
 
+        lines.append("TIME SOURCE,SHARED CLOUDKIT REVIEW - BUILD 53 AND LATER ONLY")
+        lines.append("LEGACY DEVICE-LOCAL HOURS,NOT INCLUDED")
+
         lines.append(
             "STORM,\(csv(stormName))"
         )
