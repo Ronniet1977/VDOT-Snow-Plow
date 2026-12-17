@@ -12,6 +12,7 @@ struct VDOTDrawingMapView: UIViewRepresentable {
     let mapNumber: String
     let sharedDrawings:
         [SharedMapDrawing]
+    var drawingRole: AppUserRole? = nil
     
     @Binding var drawingEnabled: Bool
     @Binding var strokes: [VDOTDrawingStroke]
@@ -117,8 +118,15 @@ struct VDOTDrawingMapView: UIViewRepresentable {
                     stroke.coordinates.count
             )
             
-            polyline.title =
-            "USER_DRAWING"
+            // Match temporary unsynced strokes to their workflow color.
+            switch drawingRole {
+            case .supervisor:
+                polyline.title = "SHARED_SUPERVISOR"
+            case .admin:
+                polyline.title = "SHARED_ADMIN"
+            case .driver, nil:
+                polyline.title = "USER_DRAWING"
+            }
             
             mapView.addOverlay(
                 polyline,

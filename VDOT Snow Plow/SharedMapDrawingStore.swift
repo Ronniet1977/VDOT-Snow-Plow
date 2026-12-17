@@ -53,6 +53,7 @@ final class SharedMapDrawingStore:
         stormID: UUID,
         mapNumber: String,
         user: AppUser,
+        drawingRole: AppUserRole,
         coordinates:
             [SavedCoordinate]
     ) async -> Bool {
@@ -68,7 +69,7 @@ final class SharedMapDrawingStore:
                 createdByName:
                     user.name,
                 createdByRole:
-                    user.role,
+                    drawingRole,
                 coordinates:
                     coordinates
             )

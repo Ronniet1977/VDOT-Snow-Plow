@@ -279,7 +279,8 @@ struct DriverHomeView: View {
                                 stormID:
                                     assignment.stormID,
                                 currentUser:
-                                    user
+                                    user,
+                                drawingContext: .driver
                             )
 
                         } label: {
@@ -786,7 +787,8 @@ struct DriverHomeView: View {
                             stormID:
                                 assignment.stormID,
                             currentUser:
-                                user
+                                user,
+                            drawingContext: .driver
                         )
 
                     } label: {

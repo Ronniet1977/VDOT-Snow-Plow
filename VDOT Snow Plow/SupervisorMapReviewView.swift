@@ -244,7 +244,8 @@ struct SupervisorMapReviewView: View {
                 VDOTSnowMapNativeView(
                     initialMapNumber: assignment.mapNumber,
                     stormID: assignment.stormID,
-                    currentUser: supervisorUser
+                    currentUser: supervisorUser,
+                    drawingContext: .supervisor
                 )
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

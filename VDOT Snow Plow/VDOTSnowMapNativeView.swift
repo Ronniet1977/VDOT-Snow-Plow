@@ -32,6 +32,7 @@ struct VDOTSnowMapNativeView: View {
     let initialMapNumber: String?
     let stormID: UUID?
     let currentUser: AppUser?
+    let drawingContext: AppUserRole?
 
     @StateObject private var sharedDrawingStore =
         SharedMapDrawingStore()
@@ -39,7 +40,8 @@ struct VDOTSnowMapNativeView: View {
     init(
         initialMapNumber: String? = nil,
         stormID: UUID? = nil,
-        currentUser: AppUser? = nil
+        currentUser: AppUser? = nil,
+        drawingContext: AppUserRole? = nil
     ) {
 
         self.initialMapNumber =
@@ -50,6 +52,8 @@ struct VDOTSnowMapNativeView: View {
 
         self.currentUser =
             currentUser
+
+        self.drawingContext = drawingContext
 
         _selectedMap =
             State(
@@ -145,6 +149,7 @@ struct VDOTSnowMapNativeView: View {
                     mapNumber: loadedMap,
                     sharedDrawings:
                         sharedDrawingStore.drawings,
+                    drawingRole: effectiveDrawingRole,
                     drawingEnabled:
                         $drawingEnabled,
                     strokes:
@@ -353,6 +358,7 @@ struct VDOTSnowMapNativeView: View {
                                 loadedMap,
                             user:
                                 currentUser,
+                            drawingRole: effectiveDrawingRole ?? currentUser.role,
                             coordinates:
                                 savedCoordinates
                         )
@@ -371,7 +377,7 @@ struct VDOTSnowMapNativeView: View {
                         "☁️ Drawing is now shared:",
                         loadedMap,
                         currentUser.name,
-                        currentUser.role.rawValue
+                        (effectiveDrawingRole ?? currentUser.role).rawValue
                     )
                 }
             }
@@ -439,9 +445,24 @@ struct VDOTSnowMapNativeView: View {
         }
     }
     
+    // Screen context changes only drawing presentation/metadata, never account permissions.
+    private var effectiveDrawingRole: AppUserRole? {
+        guard let user = currentUser else { return nil }
+        switch drawingContext {
+        case .driver where user.role == .driver ||
+            ((user.role == .admin || user.role == .supervisor) && user.isAlsoDriver):
+            return .driver
+        case .supervisor where user.role == .supervisor ||
+            (user.role == .admin && user.isAlsoSupervisor):
+            return .supervisor
+        default:
+            return user.role
+        }
+    }
+
     private var drawButtonColor: Color {
 
-        switch currentUser?.role {
+        switch effectiveDrawingRole {
 
         case .driver:
             return .red
