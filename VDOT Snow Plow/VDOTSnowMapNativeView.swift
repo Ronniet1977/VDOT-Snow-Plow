@@ -471,13 +471,13 @@ struct VDOTSnowMapNativeView: View {
         switch effectiveDrawingRole {
 
         case .driver:
-            return .red
+            return .green
 
         case .supervisor:
             return .orange
 
         case .admin:
-            return .purple
+            return .red
 
         case nil:
             return .blue
