@@ -397,7 +397,7 @@ struct VDOTDrawingMapView: UIViewRepresentable {
                  "SHARED_DRIVER":
 
                 renderer.strokeColor =
-                    .systemRed
+                    .systemGreen
 
             case "SHARED_SUPERVISOR":
 
@@ -407,7 +407,7 @@ struct VDOTDrawingMapView: UIViewRepresentable {
             case "SHARED_ADMIN":
 
                 renderer.strokeColor =
-                    .systemPurple
+                    .systemRed
 
             default:
 
@@ -425,7 +425,7 @@ struct VDOTDrawingMapView: UIViewRepresentable {
                 "SHARED_ADMIN" {
 
                 renderer.lineWidth =
-                    7
+                    3
 
                 renderer.lineCap =
                     .round
