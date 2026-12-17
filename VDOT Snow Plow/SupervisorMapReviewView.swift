@@ -20,6 +20,8 @@ struct SupervisorMapReviewView: View {
     @ObservedObject var driverStore: CrewDriverStore
     @State private var openingMap: DriverMapAssignment?
     let supervisorUser: AppUser
+    @ObservedObject var userStore: AppUserStore
+    @ObservedObject var roleAssignmentStore: UserRoleAssignmentStore
 
     var body: some View {
 
@@ -36,9 +38,10 @@ struct SupervisorMapReviewView: View {
                             return false
                         }
 
+                        guard canReview(driverID: request.driverID) else { return false }
                         return activeIDs.contains(request.assignmentID) &&
                             mapAssignmentStore.activeAssignments.contains {
-                                $0.id == request.assignmentID && $0.driverID == request.driverID
+                                $0.id == request.assignmentID && $0.driverID == request.driverID && $0.mapNumber == request.mapNumber
                             }
                     }
                     .sorted {
@@ -54,7 +57,7 @@ struct SupervisorMapReviewView: View {
                         "checkmark.circle",
                     description:
                         Text(
-                            "Driver review requests will appear here."
+                            "Map check requests for your crew will appear here."
                         )
                 )
 
@@ -254,6 +257,21 @@ struct SupervisorMapReviewView: View {
                 }
             }
         }
+    }
+
+    // Admins retain oversight of all crews. Supervisor-only accounts see
+    // requests for the same effective crew category as their Status Board.
+    private func canReview(driverID: UUID) -> Bool {
+        guard supervisorUser.isActive else { return false }
+        if supervisorUser.role == .admin { return true }
+        guard supervisorUser.role == .supervisor,
+              let category = supervisorUser.category,
+              let driver = driverStore.drivers.first(where: { $0.id == driverID })
+        else { return false }
+        let effectiveUser = userStore.users
+            .map { roleAssignmentStore.effectiveUser(from: $0) }
+            .first { $0.driverID == driverID }
+        return (effectiveUser?.category ?? driver.category) == category
     }
 
     private func refreshChecks() async {
