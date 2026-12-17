@@ -528,16 +528,11 @@ struct AdminStatusBoardView: View {
 
                             onFinishMap: { assignment in
 
-                                guard !finishingMapIDs.contains(assignment.id) else {
-                                    return
-                                }
-
-                                // Extra safety: Supervisor must have marked Done.
-                                guard inspectionStore.inspections
-                                    .filter({ $0.assignmentID == assignment.id })
-                                    .max(by: { $0.checkedAt < $1.checkedAt })?.progress == .done else {
-                                    finishMapError =
-                                    "Supervisor must mark Map \(assignment.mapNumber) Done before finishing."
+                                guard canManageTimes, !isEndingStorm,
+                                      !finishingMapIDs.contains(assignment.id),
+                                      !validatingMapCheckIDs.contains(assignment.id),
+                                      !reviewRequestStore.requestingAssignmentIDs.contains(assignment.id),
+                                      let expectedRequest = reviewRequestStore.request(for: assignment.id) else {
                                     return
                                 }
 
@@ -549,6 +544,20 @@ struct AdminStatusBoardView: View {
                                     }
 
                                     do {
+                                        guard await mapAssignmentStore.syncFromCloud() else {
+                                            finishMapError = "Map assignments could not be refreshed. Try again."
+                                            return
+                                        }
+                                        try await inspectionStore.refreshConfirmed()
+                                        try await reviewRequestStore.refreshConfirmed()
+                                        guard canManageTimes, !isEndingStorm,
+                                              stormStore.activeStormID == assignment.stormID,
+                                              mapAssignmentStore.activeAssignments.contains(where: { $0.id == assignment.id }),
+                                              reviewRequestStore.request(for: assignment.id)?.id == expectedRequest.id,
+                                              inspectionStore.latestInspection(for: expectedRequest.id)?.progress == .done else {
+                                            finishMapError = "The latest supervisor check must be Done before finishing Map \(assignment.mapNumber)."
+                                            return
+                                        }
                                         try await completionStore.finish(
                                             assignment,
                                             completedBy: currentUser?.name ?? "Admin"
@@ -571,10 +580,11 @@ struct AdminStatusBoardView: View {
                                 }
                             },
 
-                            requestedMapIDs: Set(reviewRequestStore.requests.map(\.assignmentID)),
-                            requestingMapIDs: reviewRequestStore.requestingAssignmentIDs.union(validatingMapCheckIDs),
-                            onRequestMapCheck: { assignment in
-                                guard canManageTimes,
+                            latestRequests: MapReviewRequest.latestByAssignment(reviewRequestStore.requests),
+                            requestingMapIDs: reviewRequestStore.requestingAssignmentIDs.union(validatingMapCheckIDs).union(finishingMapIDs),
+                            onRequestMapCheck: { assignment, previousID in
+                                guard canManageTimes, !isEndingStorm,
+                                      !finishingMapIDs.contains(assignment.id),
                                       validatingMapCheckIDs.insert(assignment.id).inserted else { return }
                                 Task {
                                     defer { validatingMapCheckIDs.remove(assignment.id) }
@@ -590,7 +600,7 @@ struct AdminStatusBoardView: View {
                                         return
                                     }
                                     do {
-                                        try await reviewRequestStore.requestReviewConfirmed(assignment: assignment)
+                                        try await reviewRequestStore.requestReviewConfirmed(assignment: assignment, after: previousID)
                                     } catch {
                                         mapCheckError = "Map \(assignment.mapNumber): \(error.localizedDescription)"
                                     }
@@ -728,6 +738,7 @@ struct AdminStatusBoardView: View {
                 do { try await Task.sleep(for: .seconds(30)) } catch { break }
                 if !isEndingStorm && !statusStore.isBusy { await refreshClocks() }
                 await reviewRequestStore.syncFromCloud()
+                await inspectionStore.syncFromCloud()
             }
         }
         .alert("Clock change not confirmed", isPresented: Binding(
@@ -761,7 +772,8 @@ struct AdminStatusBoardView: View {
                 Task {
 
                     guard canManageTimes, !isEndingStorm, !statusStore.isBusy else { return }
-                    guard finishingMapIDs.isEmpty else {
+                    guard finishingMapIDs.isEmpty, validatingMapCheckIDs.isEmpty,
+                          reviewRequestStore.requestingAssignmentIDs.isEmpty else {
                         finishMapError = "Wait for the map to finish saving, then try again."
                         return
                     }
@@ -789,6 +801,15 @@ struct AdminStatusBoardView: View {
                         stormEnd = try await statusStore.sealStorm(stormID, admin: currentUser)
                     } catch {
                         finishMapError = "Cannot close shared clocks. Refresh and retry. \(error.localizedDescription)"
+                        return
+                    }
+                    // Refresh checks before exporting so an older approval is
+                    // never presented as the result of an outstanding recheck.
+                    do {
+                        try await reviewRequestStore.refreshConfirmed()
+                        try await inspectionStore.refreshConfirmed()
+                    } catch {
+                        finishMapError = "Map checks could not be refreshed. Shared clocks are closed; retry End Storm."
                         return
                     }
                     let reportBlocks = statusStore.blocks
@@ -822,7 +843,8 @@ struct AdminStatusBoardView: View {
                                 acknowledgements:
                                     acknowledgementStore.acknowledgements,
                                 inspections:
-                                    inspectionStore.inspections,
+                                    MapReviewRequest.currentInspections(requests: reviewRequestStore.requests,
+                                                                        inspections: inspectionStore.inspections),
                                 stormID:
                                     stormID
                             )
@@ -1211,9 +1233,9 @@ private struct DriverStatusCard: View {
     let onFinishMap:
     (DriverMapAssignment) -> Void
     
-    let requestedMapIDs: Set<UUID>
+    let latestRequests: [UUID: MapReviewRequest]
     let requestingMapIDs: Set<UUID>
-    let onRequestMapCheck: (DriverMapAssignment) -> Void
+    let onRequestMapCheck: (DriverMapAssignment, UUID?) -> Void
     
     let onOpenMap:
     (String) -> Void
@@ -1411,20 +1433,21 @@ private struct DriverStatusCard: View {
 
                             if canEdit {
 
-                                let requested = requestedMapIDs.contains(assignment.id)
-                                let sending = requestingMapIDs.contains(assignment.id)
+                                let request = latestRequests[assignment.id]
+                                let approved = latestInspection(for: assignment)?.progress == .done
+                                let busy = requestingMapIDs.contains(assignment.id)
+                                let pending = request != nil && !approved
                                 Button {
-                                    onRequestMapCheck(assignment)
+                                    onRequestMapCheck(assignment, request?.id)
                                 } label: {
                                     Label(
-                                        sending ? "Sending…" : (requested ? "Requested" : "Map Check"),
-                                        systemImage: requested ? "checkmark.circle" : "checkmark.shield"
+                                        busy ? "Working…" : (pending ? "Requested" : (approved ? "Recheck" : "Map Check")),
+                                        systemImage: pending ? "checkmark.circle" : (approved ? "arrow.clockwise" : "checkmark.shield")
                                     )
                                     .font(.subheadline)
-                                    .accessibilityLabel(sending ? "Sending map check" : (requested ? "Map check requested" : "Request supervisor map check"))
                                 }
                                 .buttonStyle(.bordered)
-                                .disabled(requested || sending || latestInspection(for: assignment) != nil)
+                                .disabled(busy || pending)
 
                                 Button("Finish") {
 
@@ -1436,9 +1459,7 @@ private struct DriverStatusCard: View {
                                     .bordered
                                 )
                                 .disabled(
-                                    latestInspection(
-                                        for: assignment
-                                    )?.progress != .done
+                                    busy || !approved
                                 )
                             }
                         }
@@ -1562,10 +1583,10 @@ private struct DriverStatusCard: View {
             DriverMapAssignment
     ) -> MapReviewInspection? {
 
-        inspections
+        guard let request = latestRequests[assignment.id] else { return nil }
+        return inspections
             .filter {
-                $0.assignmentID ==
-                    assignment.id
+                $0.assignmentID == assignment.id && $0.requestID == request.id
             }
             .sorted {
                 $0.checkedAt >
