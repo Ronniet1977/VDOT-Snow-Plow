@@ -20,6 +20,11 @@ struct UserAccessRequestsView: View {
     @ObservedObject var supervisorStore:
         SupervisorSettingsStore
     
+    @ObservedObject var roleAssignmentStore: UserRoleAssignmentStore
+    let currentAppleUserID: String?
+    @State private var accountError: String?
+    @State private var approving = false
+
     @State private var selectedRoles:
         [UUID: AppUserRole] = [:]
     @State private var deniedRequestIDs:
@@ -67,9 +72,10 @@ struct UserAccessRequestsView: View {
                 }
             }
         }
-        .navigationTitle(
-            "Access Requests"
-        )
+        .navigationTitle("Access Requests")
+        .alert("Unable to approve", isPresented: Binding(get: { accountError != nil }, set: { if !$0 { accountError = nil } })) {
+            Button("OK", role: .cancel) { accountError = nil }
+        } message: { Text(accountError ?? "") }
         .task {
 
             await requestStore
@@ -282,8 +288,20 @@ struct UserAccessRequestsView: View {
         _ request: UserAccessRequest
     ) {
 
+        guard !approving else { return }
+        approving = true
         Task {
-
+            defer { approving = false }
+            do {
+                let accounts = try await roleAssignmentStore.authorizedUsers(actorAppleID: currentAppleUserID)
+                guard !accounts.contains(where: { $0.appleUserID == request.appleUserID }),
+                      roleAssignmentStore.latestAssignment(for: request.appleUserID) == nil else {
+                    throw UserRoleAssignmentStore.AccountChangeError.alreadyRegistered
+                }
+            } catch {
+                accountError = error.localizedDescription
+                return
+            }
             var driver =
                 matchingDriver(
                     for: request
@@ -325,94 +343,24 @@ struct UserAccessRequestsView: View {
                     }
             }
 
-            let userToSave: AppUser
+            let userToSave = AppUser(
+                name: request.name,
+                role: selectedRole,
+                category: driver?.category,
+                driverID: (selectedRole == .driver || shouldAlsoDrive) ? driver?.id : nil,
+                appleUserID: request.appleUserID,
+                companyName: request.companyName,
+                truckVINLast4: request.truckVINLast4,
+                phoneNumber: request.phoneNumber,
+                isAlsoDriver: shouldAlsoDrive,
+                isActive: true
+            )
 
-            if var existingUser =
-                userStore.users.first(
-                    where: {
-                        $0.appleUserID ==
-                            request.appleUserID
-                    }
-                ) {
-
-                existingUser.name =
-                    request.name
-
-                existingUser.role =
-                    selectedRole
-
-                existingUser.category =
-                    driver?.category
-
-                existingUser.driverID =
-                    (
-                        selectedRole == .driver ||
-                        shouldAlsoDrive
-                    )
-                    ? driver?.id
-                    : nil
-
-                existingUser.companyName =
-                    request.companyName
-
-                existingUser.truckVINLast4 =
-                    request.truckVINLast4
-                
-                existingUser.phoneNumber =
-                    request.phoneNumber
-                
-                existingUser.isAlsoDriver =
-                    shouldAlsoDrive
-
-                existingUser.isActive =
-                    true
-
-                userToSave =
-                    existingUser
-
-            } else {
-
-                userToSave =
-                    AppUser(
-                        name:
-                            request.name,
-                        role:
-                            selectedRole,
-                        category:
-                            driver?.category,
-                        driverID:
-                            (
-                                selectedRole == .driver ||
-                                shouldAlsoDrive
-                            )
-                            ? driver?.id
-                            : nil,
-                        appleUserID:
-                            request.appleUserID,
-                        companyName:
-                            request.companyName,
-                        truckVINLast4:
-                            request.truckVINLast4,
-                        phoneNumber:
-                            request.phoneNumber,
-                        isAlsoDriver:
-                            shouldAlsoDrive,
-                        isActive:
-                            true
-                    )
-            }
-            
             let syncedUser =
                 UserRoleSyncManager.shared
                     .syncRole(
                         user: userToSave,
-                        oldUser:
-                            userStore.users.first(
-                                where: {
-                                    $0.appleUserID ==
-                                        request.appleUserID
-                                }
-                            ),
+                        oldUser: nil,
                         driverStore:
                             driverStore,
                         supervisorStore:
@@ -421,6 +369,11 @@ struct UserAccessRequestsView: View {
 
             do {
 
+                let accounts = try await roleAssignmentStore.authorizedUsers(actorAppleID: currentAppleUserID)
+                guard !accounts.contains(where: { $0.appleUserID == request.appleUserID }),
+                      roleAssignmentStore.latestAssignment(for: request.appleUserID) == nil else {
+                    throw UserRoleAssignmentStore.AccountChangeError.alreadyRegistered
+                }
                 try await userStore
                     .saveAndWait(
                         syncedUser
@@ -437,6 +390,7 @@ struct UserAccessRequestsView: View {
                     "❌ Approval failed:",
                     error
                 )
+                accountError = error.localizedDescription
             }
         }
     }
@@ -460,6 +414,7 @@ struct UserAccessRequestsView: View {
 
             do {
 
+                _ = try await roleAssignmentStore.authorizedUsers(actorAppleID: currentAppleUserID)
                 try await
                     CloudAccessRequestDecisionService
                         .shared
@@ -482,6 +437,7 @@ struct UserAccessRequestsView: View {
                     "❌ Denial save failed:",
                     error
                 )
+                accountError = error.localizedDescription
             }
         }
     }

@@ -8,19 +8,16 @@ struct AdminTimeHomeView: View {
     @StateObject private var supervisorStore =
     SupervisorSettingsStore()
     
-    @StateObject private var userStore =
-        AppUserStore()
+    @ObservedObject var userStore: AppUserStore
     
     @StateObject private var requestStore =
         UserAccessRequestStore()
-    @StateObject private var appleAccountStore =
-        AppleAccountStore()
+    @ObservedObject var appleAccountStore: AppleAccountStore
     @StateObject private var reviewRequestStore =
         MapReviewRequestStore()
     @StateObject private var inspectionStore =
         MapReviewInspectionStore()
-    @StateObject private var roleAssignmentStore =
-        UserRoleAssignmentStore()
+    @ObservedObject var roleAssignmentStore: UserRoleAssignmentStore
     @StateObject private var userAppStatusStore =
         UserAppStatusStore()
     
@@ -34,17 +31,21 @@ struct AdminTimeHomeView: View {
             return nil
         }
 
-        return roleAssignmentStore
-            .effectiveUser(
-                from: baseUser
-            )
+        let effective = roleAssignmentStore.effectiveUser(from: baseUser)
+        return effective.isActive ? effective : nil
     }
     
     var body: some View {
 
         Group {
 
-            if let appleUser {
+            if appleAccountStore.appleUserID != nil && (!roleAssignmentStore.hasLoaded || !userStore.hasLoaded) {
+                VStack(spacing: 12) {
+                    Text("Checking account access…")
+                    Button("Retry") { Task { await userStore.syncFromCloud(); await roleAssignmentStore.syncFromCloud() } }
+                    Button("Sign Out", role: .destructive) { appleAccountStore.signOut() }
+                }
+            } else if let appleUser {
 
                 if appleUser.role == .driver {
 
@@ -59,6 +60,15 @@ struct AdminTimeHomeView: View {
                     adminHome
                 }
 
+            } else if let signedInID = appleAccountStore.appleUserID,
+                      userStore.users.contains(where: { $0.appleUserID == signedInID }) {
+                VStack(spacing: 16) {
+                    ContentUnavailableView("Account Inactive", systemImage: "person.crop.circle.badge.exclamationmark", description: Text("Contact your administrator to restore access."))
+                    Button("Check Again") {
+                        Task { await userStore.syncFromCloud(); await roleAssignmentStore.syncFromCloud() }
+                    }
+                    Button("Sign Out", role: .destructive) { appleAccountStore.signOut() }
+                }
             } else if let appleUserID =
                         appleAccountStore.appleUserID {
 
@@ -84,12 +94,6 @@ struct AdminTimeHomeView: View {
                 .syncFromCloud()
 
             await supervisorStore
-                .syncFromCloud()
-
-            await userStore
-                .syncFromCloud()
-            
-            await roleAssignmentStore
                 .syncFromCloud()
 
             await requestStore
@@ -443,7 +447,7 @@ struct AdminTimeHomeView: View {
                                 }
                                 if account.role == .supervisor || account.isAlsoSupervisor {
                                     NavigationLink {
-                                        SupervisorMapReviewView(reviewRequestStore: reviewRequestStore, supervisorUser: account)
+                                        SupervisorMapReviewView(reviewRequestStore: reviewRequestStore, driverStore: driverStore, supervisorUser: account)
                                     } label: {
                                         tile("Pending Map Checks", "Review driver requests", "checklist", .orange)
                                     }
@@ -477,7 +481,9 @@ struct AdminTimeHomeView: View {
                                         requestStore: requestStore,
                                         userStore: userStore,
                                         driverStore: driverStore,
-                                        supervisorStore: supervisorStore
+                                        supervisorStore: supervisorStore,
+                                        roleAssignmentStore: roleAssignmentStore,
+                                        currentAppleUserID: appleAccountStore.appleUserID
                                     )
                                 } label: {
                                     row("Access Requests", "person.badge.plus", count: pendingAccessCount)

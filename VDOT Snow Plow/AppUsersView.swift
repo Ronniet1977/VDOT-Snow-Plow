@@ -22,6 +22,9 @@ struct AppUsersView: View {
         UserRoleAssignmentStore
     let currentAppleUserID: String?
 
+    @State private var accountToDeactivate: AppUser?
+    @State private var accountChangeInProgress = false
+
     @State private var showingAdd =
         false
 
@@ -37,8 +40,7 @@ struct AppUsersView: View {
         String?
     
     private var isDeveloperAccount: Bool {
-        currentAppleUserID ==
-            "002012.bc49ed6cbbb84a1484cb88d2c9cbeb8f.1919"
+        currentAppleUserID == AppUserStore.developerAppleUserID
     }
 
     var body: some View {
@@ -110,6 +112,12 @@ struct AppUsersView: View {
                                     .secondary
                                 )
                                 
+                                if !effectiveUser.isActive {
+                                    Text("Inactive").font(.caption).foregroundStyle(.orange)
+                                }
+                                if effectiveUser.role == .admin && effectiveUser.appleUserID == currentAppleUserID {
+                                    Label("Your administrator account", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
+                                }
                                 if let appStatus {
 
                                     HStack(spacing: 8) {
@@ -168,18 +176,15 @@ struct AppUsersView: View {
                             }
                         }
                     }
-                    .buttonStyle(
-                        .plain
-                    )
-                }
-                .onDelete { offsets in
-
-                    for index in offsets {
-
-                        store.delete(
-                            store.users[index]
-                        )
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if effectiveUser.isActive {
+                            Button(role: .destructive) { accountToDeactivate = effectiveUser } label: {
+                                Label("Deactivate", systemImage: "person.crop.circle.badge.minus")
+                            }
+                        }
                     }
+                    .disabled(accountChangeInProgress)
                 }
             }
             
@@ -209,9 +214,17 @@ struct AppUsersView: View {
                 }
             }
         }
-        .navigationTitle(
-            "Users"
-        )
+        .navigationTitle("Users")
+        .confirmationDialog("Deactivate this account?", isPresented: Binding(get: { accountToDeactivate != nil }, set: { if !$0 { accountToDeactivate = nil } }), titleVisibility: .visible) {
+            Button("Deactivate", role: .destructive) {
+                guard let original = accountToDeactivate else { return }
+                accountToDeactivate = nil
+                var changed = original
+                changed.isActive = false
+                changeAccount(changed, original: original)
+            }
+            Button("Cancel", role: .cancel) { accountToDeactivate = nil }
+        } message: { Text("The account loses access, but its history is retained. An administrator can reactivate it.") }
         .toolbar {
 
             ToolbarItem(
@@ -234,7 +247,8 @@ struct AppUsersView: View {
             }
         }
         .task {
-
+            await store.syncFromCloud()
+            await roleAssignmentStore.syncFromCloud()
             await versionControlStore
                 .checkVersion()
         }
@@ -310,7 +324,7 @@ struct AppUsersView: View {
             )
         }
         .alert(
-            "Admin Required",
+            "Account Change",
             isPresented:
                 Binding(
                     get: {
@@ -354,9 +368,16 @@ struct AppUsersView: View {
                     )
             ) { user in
 
-                store.add(
-                    user
-                )
+                Task {
+                    do {
+                        _ = try await roleAssignmentStore.authorizedUsers(actorAppleID: currentAppleUserID)
+                        guard user.role != .admin else {
+                            store.adminProtectionMessage = "Approve a signed-in Apple access request to create an administrator."
+                            return
+                        }
+                        store.add(user)
+                    } catch { store.adminProtectionMessage = error.localizedDescription }
+                }
             }
         }
         .sheet(
@@ -369,45 +390,38 @@ struct AppUsersView: View {
                     user
             ) { changed in
 
-                let syncedUser =
-                    UserRoleSyncManager.shared
-                        .syncRole(
-                            user:
-                                changed,
-                            oldUser:
-                                user,
-                            driverStore:
-                                driverStore,
-                            supervisorStore:
-                                supervisorStore
-                        )
-
-                Task {
-
-                    do {
-
-                        try await roleAssignmentStore
-                            .saveAssignment(
-                                for:
-                                    syncedUser
-                            )
-
-                        print(
-                            "✅ Effective role saved:",
-                            syncedUser.name
-                        )
-
-                    } catch {
-
-                        print(
-                            "❌ Effective role save failed:",
-                            error
-                        )
-                    }
-                }
+                changeAccount(changed, original: user)
             }
         }
     }
+
+    private func changeAccount(_ changed: AppUser, original: AppUser) {
+        guard !accountChangeInProgress else { return }
+        accountChangeInProgress = true
+        Task {
+            defer { accountChangeInProgress = false }
+            do {
+                let current = try await roleAssignmentStore.validateChange(from: original, to: changed, actorAppleID: currentAppleUserID)
+                // No role-sync side effects for a deactivation or unchanged role configuration.
+                let roleChanged = changed.role != current.role || changed.category != current.category || changed.isAlsoDriver != current.isAlsoDriver || changed.isAlsoSupervisor != current.isAlsoSupervisor
+                let synced = changed.isActive && roleChanged ? UserRoleSyncManager.shared.syncRole(user: changed, oldUser: current, driverStore: driverStore, supervisorStore: supervisorStore) : changed
+                if synced.appleUserID != nil {
+                    try await roleAssignmentStore.saveCheckedAssignment(for: synced, original: original, actorAppleID: currentAppleUserID)
+                    // A legacy inactive base record must also become active when explicitly reactivated.
+                    if synced.isActive, let base = store.users.first(where: { $0.id == synced.id }), !base.isActive {
+                        try await store.saveAndWait(synced)
+                    }
+                } else {
+                    try await store.saveAndWait(synced)
+                }
+                await store.syncFromCloud()
+                await roleAssignmentStore.syncFromCloud()
+            } catch {
+                store.adminProtectionMessage = error.localizedDescription
+            }
+        }
+    }
+
 }
 
 private struct AppUserEditView:

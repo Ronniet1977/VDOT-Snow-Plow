@@ -79,82 +79,79 @@ final class CloudMapReviewRequestService {
                     )
             )
 
-        let result =
-            try await database.records(
-                matching:
-                    query
-            )
 
         var requests:
             [MapReviewRequest] = []
 
-        for (_, matchResult)
-        in result.matchResults {
+        var page = try await database.records(matching: query, resultsLimit: 200)
+        while true {
+            for (_, matchResult) in page.matchResults {
+                let record = try matchResult.get()
+                    guard
+                    let id =
+                        UUID(
+                            uuidString:
+                                record.recordID
+                                    .recordName
+                        ),
 
-            guard
-                case .success(
-                    let record
-                ) = matchResult,
+                    let assignmentIDString =
+                        record["assignmentID"]
+                            as? String,
 
-                let id =
-                    UUID(
-                        uuidString:
-                            record.recordID
-                                .recordName
-                    ),
+                    let assignmentID =
+                        UUID(
+                            uuidString:
+                                assignmentIDString
+                        ),
 
-                let assignmentIDString =
-                    record["assignmentID"]
-                        as? String,
+                    let driverIDString =
+                        record["driverID"]
+                            as? String,
 
-                let assignmentID =
-                    UUID(
-                        uuidString:
-                            assignmentIDString
-                    ),
+                    let driverID =
+                        UUID(
+                            uuidString:
+                                driverIDString
+                        ),
 
-                let driverIDString =
-                    record["driverID"]
-                        as? String,
+                    let mapNumber =
+                        record["mapNumber"]
+                            as? String,
 
-                let driverID =
-                    UUID(
-                        uuidString:
-                            driverIDString
-                    ),
+                    let requestedAt =
+                        record["requestedAt"]
+                            as? Date,
 
-                let mapNumber =
-                    record["mapNumber"]
-                        as? String,
+                    let status =
+                        record["status"]
+                            as? String
 
-                let requestedAt =
-                    record["requestedAt"]
-                        as? Date,
+                else {
+                    continue
+                }
 
-                let status =
-                    record["status"]
-                        as? String
-
-            else {
-                continue
+                requests.append(
+                    MapReviewRequest(
+                        id:
+                            id,
+                        assignmentID:
+                            assignmentID,
+                        driverID:
+                            driverID,
+                        mapNumber:
+                            mapNumber,
+                        requestedAt:
+                            requestedAt,
+                        status:
+                            status
+                    )
+                )
             }
 
-            requests.append(
-                MapReviewRequest(
-                    id:
-                        id,
-                    assignmentID:
-                        assignmentID,
-                    driverID:
-                        driverID,
-                    mapNumber:
-                        mapNumber,
-                    requestedAt:
-                        requestedAt,
-                    status:
-                        status
-                )
-            )
+            guard let cursor = page.queryCursor else { break }
+            try Task.checkCancellation()
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 200)
         }
 
         return requests.sorted {

@@ -10,15 +10,18 @@ struct ContentView: View {
     @StateObject private var appleAccountStore =
     AppleAccountStore()
     
+    @StateObject private var roleAssignmentStore = UserRoleAssignmentStore()
+
     @StateObject private var mapAssignmentStore =
     DriverMapAssignmentStore.shared
     @StateObject private var versionControlStore =
     AppVersionControlStore()
     
     private var currentUser: AppUser? {
-        appleAccountStore.matchingUser(
-            from: userStore.users
-        )
+        guard let base = appleAccountStore.matchingUser(from: userStore.users),
+              userStore.hasLoaded, roleAssignmentStore.hasLoaded else { return nil }
+        let effective = roleAssignmentStore.effectiveUser(from: base)
+        return effective.isActive ? effective : nil
     }
     
     private var shouldShowMapsTab: Bool {
@@ -65,7 +68,7 @@ struct ContentView: View {
             } else {
                 
                 TabView {
-                    AdminTimeHomeView()
+                    AdminTimeHomeView(userStore: userStore, appleAccountStore: appleAccountStore, roleAssignmentStore: roleAssignmentStore)
                         .tabItem {
                             Label(
                                 "Times",
@@ -74,7 +77,7 @@ struct ContentView: View {
                             )
                         }
                     
-                    if shouldShowMapsTab {
+                    if currentUser != nil && shouldShowMapsTab {
                         
                         MapsView()
                             .tabItem {
@@ -86,15 +89,17 @@ struct ContentView: View {
                             }
                     }
                     
-                    ExportView(
-                        currentUser: currentUser
-                    )
-                    .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
+                    if let currentUser {
+                        ExportView(
+                            currentUser: currentUser
+                        )
+                        .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
                     
-                    NavigationStack {
-                        SettingsView(isSetupMode: false, onContinue: nil)
+                        NavigationStack {
+                            SettingsView(isSetupMode: false, onContinue: nil)
+                        }
+                        .tabItem { Label("Settings", systemImage: "gear") }
                     }
-                    .tabItem { Label("Settings", systemImage: "gear") }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .mapAssignmentChangedNotificationReceived)) { _ in
                     Task {
@@ -107,7 +112,11 @@ struct ContentView: View {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                    Task { _ = await mapAssignmentStore.syncFromCloud() }
+                    Task {
+                        await userStore.syncFromCloud()
+                        await roleAssignmentStore.syncFromCloud()
+                        _ = await mapAssignmentStore.syncFromCloud()
+                    }
                 }
                 .task(
                     id:
@@ -125,6 +134,7 @@ struct ContentView: View {
                                 .appleUserID
                         )
                     
+                    await roleAssignmentStore.syncFromCloud()
                     await mapAssignmentStore.syncFromCloud()
                 }
             }

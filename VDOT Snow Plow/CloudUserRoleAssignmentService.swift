@@ -100,128 +100,121 @@ final class CloudUserRoleAssignmentService {
                     )
             )
 
-        let result =
-            try await database.records(
-                matching:
-                    query
-            )
 
         var assignments:
             [UserRoleAssignment] = []
 
-        for (_, match)
-        in result.matchResults {
-
-            guard
-                case .success(
-                    let record
-                ) = match
-            else {
-                continue
-            }
-
-            guard
-                let id =
-                    UUID(
-                        uuidString:
-                            record.recordID
-                                .recordName
-                    ),
-                let appleUserID =
-                    record[
-                        "appleUserID"
-                    ] as? String,
-                let roleRaw =
-                    record[
-                        "role"
-                    ] as? String,
-                let role =
-                    AppUserRole(
-                        rawValue:
-                            roleRaw
-                    )
-            else {
-                continue
-            }
-
-            let category =
-                (
-                    record[
-                        "category"
-                    ] as? String
-                )
-                .flatMap {
-                    CrewCategory(
-                        rawValue:
-                            $0
-                    )
+        var page = try await database.records(matching: query, resultsLimit: 200)
+        while true {
+            for (_, match) in page.matchResults {
+                let record = try match.get()
+                guard
+                    let id =
+                        UUID(
+                            uuidString:
+                                record.recordID
+                                    .recordName
+                        ),
+                    let appleUserID =
+                        record[
+                            "appleUserID"
+                        ] as? String,
+                    let roleRaw =
+                        record[
+                            "role"
+                        ] as? String,
+                    let role =
+                        AppUserRole(
+                            rawValue:
+                                roleRaw
+                        )
+                else {
+                    throw NSError(domain: "VDOT.AccountRecords", code: 1, userInfo: [NSLocalizedDescriptionKey: "An account record could not be read. Account changes are paused."])
                 }
 
-            let driverID =
-                (
-                    record[
-                        "driverID"
-                    ] as? String
-                )
-                .flatMap {
-                    UUID(
-                        uuidString:
-                            $0
+                let category =
+                    (
+                        record[
+                            "category"
+                        ] as? String
                     )
-                }
+                    .flatMap {
+                        CrewCategory(
+                            rawValue:
+                                $0
+                        )
+                    }
 
-            let isAlsoDriver =
-                (
+                let driverID =
+                    (
+                        record[
+                            "driverID"
+                        ] as? String
+                    )
+                    .flatMap {
+                        UUID(
+                            uuidString:
+                                $0
+                        )
+                    }
+
+                let isAlsoDriver =
+                    (
+                        record[
+                            "isAlsoDriver"
+                        ] as? NSNumber
+                    )?.boolValue
+                    ?? false
+
+                let isAlsoSupervisor =
+                    (
+                        record[
+                            "isAlsoSupervisor"
+                        ] as? NSNumber
+                    )?.boolValue
+                    ?? false
+
+                let isActive =
+                    (
+                        record[
+                            "isActive"
+                        ] as? NSNumber
+                    )?.boolValue
+                    ?? true
+
+                let updatedAt =
                     record[
-                        "isAlsoDriver"
-                    ] as? NSNumber
-                )?.boolValue
-                ?? false
+                        "updatedAt"
+                    ] as? Date
+                    ?? .distantPast
 
-            let isAlsoSupervisor =
-                (
-                    record[
-                        "isAlsoSupervisor"
-                    ] as? NSNumber
-                )?.boolValue
-                ?? false
-
-            let isActive =
-                (
-                    record[
-                        "isActive"
-                    ] as? NSNumber
-                )?.boolValue
-                ?? true
-
-            let updatedAt =
-                record[
-                    "updatedAt"
-                ] as? Date
-                ?? .distantPast
-
-            assignments.append(
-                UserRoleAssignment(
-                    id:
-                        id,
-                    appleUserID:
-                        appleUserID,
-                    role:
-                        role,
-                    category:
-                        category,
-                    driverID:
-                        driverID,
-                    isAlsoDriver:
-                        isAlsoDriver,
-                    isAlsoSupervisor:
-                        isAlsoSupervisor,
-                    isActive:
-                        isActive,
-                    updatedAt:
-                        updatedAt
+                assignments.append(
+                    UserRoleAssignment(
+                        id:
+                            id,
+                        appleUserID:
+                            appleUserID,
+                        role:
+                            role,
+                        category:
+                            category,
+                        driverID:
+                            driverID,
+                        isAlsoDriver:
+                            isAlsoDriver,
+                        isAlsoSupervisor:
+                            isAlsoSupervisor,
+                        isActive:
+                            isActive,
+                        updatedAt:
+                            updatedAt
+                    )
                 )
-            )
+            }
+
+            guard let cursor = page.queryCursor else { break }
+            try Task.checkCancellation()
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 200)
         }
 
         return assignments

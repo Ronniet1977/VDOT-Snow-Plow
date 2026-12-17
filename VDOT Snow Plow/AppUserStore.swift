@@ -14,8 +14,11 @@ final class AppUserStore:
 
     @Published var users:
         [AppUser] = []
+    @Published private(set) var hasLoaded = false
     @Published var adminProtectionMessage:
         String?
+
+    static let developerAppleUserID = "002012.bc49ed6cbbb84a1484cb88d2c9cbeb8f.1919"
 
     private let fileName =
         "AppUsers.json"
@@ -52,6 +55,8 @@ final class AppUserStore:
         _ user: AppUser
     ) async throws {
 
+        try await cloud.saveUser(user)
+
         if let index =
             users.firstIndex(
                 where: {
@@ -79,11 +84,6 @@ final class AppUserStore:
         }
 
         save()
-
-        try await cloud
-            .saveUser(
-                user
-            )
 
         print(
             "☁️ User saved:",
@@ -263,12 +263,18 @@ final class AppUserStore:
         appleUserID: String?
     ) async {
 
+        guard appleUserID == Self.developerAppleUserID else { return }
+
         do {
 
-            let cloudUsers =
-                try await cloud
-                    .fetchUsers()
-
+            let cloudUsers = try await cloud.fetchUsers()
+            if cloudUsers.count == 1, var legacy = cloudUsers.first,
+               legacy.role == .admin, legacy.isActive, legacy.appleUserID == nil {
+                legacy.appleUserID = appleUserID
+                try await saveAndWait(legacy)
+                hasLoaded = true
+                return
+            }
             guard cloudUsers.isEmpty
             else {
 
@@ -283,6 +289,7 @@ final class AppUserStore:
                     }
 
                 save()
+                hasLoaded = true
 
                 return
             }
@@ -299,9 +306,8 @@ final class AppUserStore:
                     admin
                 )
 
-            users = [
-                admin
-            ]
+            users = [admin]
+            hasLoaded = true
 
             save()
 
@@ -339,6 +345,7 @@ final class AppUserStore:
 
             save()
 
+            hasLoaded = true
             print(
                 "☁️ Users synced from CloudKit:",
                 users.count

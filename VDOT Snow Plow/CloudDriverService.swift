@@ -89,82 +89,75 @@ final class CloudDriverService {
                     )
             )
 
-        let result =
-            try await database.records(
-                matching:
-                    query
-            )
 
         var drivers:
             [CrewDriver] = []
 
-        for (_, recordResult)
-        in result.matchResults {
+        var page = try await database.records(matching: query, resultsLimit: 200)
+        while true {
+            for (_, recordResult) in page.matchResults {
+                let record = try recordResult.get()
+                guard
+                    let id =
+                        UUID(
+                            uuidString:
+                                record.recordID
+                                    .recordName
+                        )
+                else {
+                    continue
+                }
 
-            guard
-                case .success(
-                    let record
-                ) = recordResult
-            else {
-                continue
-            }
+                let name =
+                    record["name"]
+                    as? String
+                    ?? ""
 
-            guard
-                let id =
-                    UUID(
-                        uuidString:
-                            record.recordID
-                                .recordName
+                let truckNumber =
+                    record["truckNumber"]
+                    as? String
+                    ?? ""
+
+                let categoryRaw =
+                    record["category"]
+                    as? String
+                    ?? CrewCategory
+                        .plowOnly
+                        .rawValue
+
+                let category =
+                    CrewCategory(
+                        rawValue:
+                            categoryRaw
                     )
-            else {
-                continue
+                    ?? .plowOnly
+
+                let isActive =
+                    (
+                        record["isActive"]
+                        as? NSNumber
+                    )?.boolValue
+                    ?? false
+
+                drivers.append(
+                    CrewDriver(
+                        id:
+                            id,
+                        name:
+                            name,
+                        truckNumber:
+                            truckNumber,
+                        category:
+                            category,
+                        isActive:
+                            isActive
+                    )
+                )
             }
 
-            let name =
-                record["name"]
-                as? String
-                ?? ""
-
-            let truckNumber =
-                record["truckNumber"]
-                as? String
-                ?? ""
-
-            let categoryRaw =
-                record["category"]
-                as? String
-                ?? CrewCategory
-                    .plowOnly
-                    .rawValue
-
-            let category =
-                CrewCategory(
-                    rawValue:
-                        categoryRaw
-                )
-                ?? .plowOnly
-
-            let isActive =
-                (
-                    record["isActive"]
-                    as? NSNumber
-                )?.boolValue
-                ?? false
-
-            drivers.append(
-                CrewDriver(
-                    id:
-                        id,
-                    name:
-                        name,
-                    truckNumber:
-                        truckNumber,
-                    category:
-                        category,
-                    isActive:
-                        isActive
-                )
-            )
+            guard let cursor = page.queryCursor else { break }
+            try Task.checkCancellation()
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 200)
         }
 
         return drivers

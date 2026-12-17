@@ -126,148 +126,141 @@ final class CloudAppUserService {
                     )
             )
 
-        let result =
-            try await database.records(
-                matching:
-                    query
-            )
 
         var users:
             [AppUser] = []
 
-        for (_, result)
-        in result.matchResults {
-
-            guard
-                case .success(
-                    let record
-                ) = result
-            else {
-                continue
-            }
-
-            guard
-                let id =
-                    UUID(
-                        uuidString:
-                            record.recordID
-                                .recordName
-                    )
-            else {
-                continue
-            }
-
-            let name =
-                record["name"]
-                as? String
-                ?? ""
-
-            let roleRaw =
-                record["role"]
-                as? String
-                ?? AppUserRole
-                    .driver
-                    .rawValue
-
-            let role =
-                AppUserRole(
-                    rawValue:
-                        roleRaw
-                )
-                ?? .driver
-
-            let categoryRaw =
-                record["category"]
-                as? String
-
-            let category =
-                (record["category"] as? String)
-                    .flatMap {
-                        CrewCategory(
-                            rawValue: $0
-                        )
-                    }
-
-            let driverID =
-                (record["driverID"] as? String)
-                    .flatMap {
+        var page = try await database.records(matching: query, resultsLimit: 200)
+        while true {
+            for (_, result) in page.matchResults {
+                let record = try result.get()
+                guard
+                    let id =
                         UUID(
-                            uuidString: $0
+                            uuidString:
+                                record.recordID
+                                    .recordName
                         )
-                    }
-            
-            print(
-                "☁️ FETCHED APP USER:",
-                name,
-                "| role:",
-                role.rawValue,
-                "| raw driverID:",
-                record["driverID"] as? String ?? "nil",
-                "| parsed driverID:",
-                driverID?.uuidString ?? "nil"
-            )
+                else {
+                    throw NSError(domain: "VDOT.AccountRecords", code: 1, userInfo: [NSLocalizedDescriptionKey: "An account record could not be read. Account changes are paused."])
+                }
 
-            let appleUserID =
-                record["appleUserID"]
+                let name =
+                    record["name"]
+                    as? String
+                    ?? ""
+
+                let roleRaw =
+                    record["role"]
+                    as? String
+                    ?? AppUserRole
+                        .driver
+                        .rawValue
+
+                let role =
+                    AppUserRole(
+                        rawValue:
+                            roleRaw
+                    )
+                    ?? .driver
+
+                let categoryRaw =
+                    record["category"]
                     as? String
 
-            let companyName =
-                record["companyName"]
-                    as? String
+                let category =
+                    (record["category"] as? String)
+                        .flatMap {
+                            CrewCategory(
+                                rawValue: $0
+                            )
+                        }
 
-            let truckVINLast4 =
-                record["truckVINLast4"]
-                    as? String
-            
-            let phoneNumber =
-                record["phoneNumber"]
-                    as? String
-            
-            let isAlsoDriver =
-                (
-                    record["isAlsoDriver"]
-                        as? NSNumber
-                )?.boolValue
-                ??
-                (
-                    role == .admin &&
-                    driverID != nil
+                let driverID =
+                    (record["driverID"] as? String)
+                        .flatMap {
+                            UUID(
+                                uuidString: $0
+                            )
+                        }
+
+                print(
+                    "☁️ FETCHED APP USER:",
+                    name,
+                    "| role:",
+                    role.rawValue,
+                    "| raw driverID:",
+                    record["driverID"] as? String ?? "nil",
+                    "| parsed driverID:",
+                    driverID?.uuidString ?? "nil"
                 )
-            
-            let isAlsoSupervisor =
-                (
-                    record["isAlsoSupervisor"]
+
+                let appleUserID =
+                    record["appleUserID"]
+                        as? String
+
+                let companyName =
+                    record["companyName"]
+                        as? String
+
+                let truckVINLast4 =
+                    record["truckVINLast4"]
+                        as? String
+
+                let phoneNumber =
+                    record["phoneNumber"]
+                        as? String
+
+                let isAlsoDriver =
+                    (
+                        record["isAlsoDriver"]
+                            as? NSNumber
+                    )?.boolValue
+                    ??
+                    (
+                        role == .admin &&
+                        driverID != nil
+                    )
+
+                let isAlsoSupervisor =
+                    (
+                        record["isAlsoSupervisor"]
+                            as? NSNumber
+                    )?.boolValue
+                    ?? false
+
+                let isActive =
+                    (
+                        record["isActive"]
                         as? NSNumber
-                )?.boolValue
-                ?? false
+                    )?.boolValue
+                    ?? true
 
-            let isActive =
-                (
-                    record["isActive"]
-                    as? NSNumber
-                )?.boolValue
-                ?? true
-
-            users.append(
-                AppUser(
-                    id: id,
-                    name: name,
-                    role: role,
-                    category: category,
-                    driverID: driverID,
-                    appleUserID: appleUserID,
-                    companyName: companyName,
-                    truckVINLast4: truckVINLast4,
-                    phoneNumber:
-                        phoneNumber,
-                    isAlsoDriver:
-                        isAlsoDriver,
-                    isAlsoSupervisor:
-                        isAlsoSupervisor,
-                    isActive:
-                        isActive
+                users.append(
+                    AppUser(
+                        id: id,
+                        name: name,
+                        role: role,
+                        category: category,
+                        driverID: driverID,
+                        appleUserID: appleUserID,
+                        companyName: companyName,
+                        truckVINLast4: truckVINLast4,
+                        phoneNumber:
+                            phoneNumber,
+                        isAlsoDriver:
+                            isAlsoDriver,
+                        isAlsoSupervisor:
+                            isAlsoSupervisor,
+                        isActive:
+                            isActive
+                    )
                 )
-            )
+            }
+
+            guard let cursor = page.queryCursor else { break }
+            try Task.checkCancellation()
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 200)
         }
 
         return users.sorted {

@@ -17,6 +17,7 @@ struct SupervisorMapReviewView: View {
     @StateObject private var mapAssignmentStore =
         DriverMapAssignmentStore.shared
 
+    @ObservedObject var driverStore: CrewDriverStore
     let supervisorUser: AppUser
 
     var body: some View {
@@ -34,7 +35,10 @@ struct SupervisorMapReviewView: View {
                             return false
                         }
 
-                        return activeIDs.contains(request.assignmentID)
+                        return activeIDs.contains(request.assignmentID) &&
+                            mapAssignmentStore.activeAssignments.contains {
+                                $0.id == request.assignmentID && $0.driverID == request.driverID
+                            }
                     }
                     .sorted {
                         $0.requestedAt <
@@ -64,12 +68,14 @@ struct SupervisorMapReviewView: View {
                         spacing: 8
                     ) {
 
-                        Text(
-                            "Map \(request.mapNumber)"
-                        )
-                        .font(
-                            .headline
-                        )
+                        let driver = driverStore.drivers.first { $0.id == request.driverID }
+                        let name = driver?.name ?? ""
+                        let truck = driver?.truckNumber ?? ""
+                        Text("Map \(request.mapNumber) — \(name.isEmpty ? "Unknown driver" : name)")
+                            .font(.headline)
+                        Label(truck.isEmpty ? "Truck not available" : "Truck \(truck)", systemImage: "truck.box")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
 
                         Text(
                             "Requested \(request.requestedAt.formatted(date: .abbreviated, time: .shortened))"
@@ -81,8 +87,7 @@ struct SupervisorMapReviewView: View {
                             .secondary
                         )
 
-                        HStack {
-                            if let latest =
+                        if let latest =
                                 inspectionStore
                                     .latestInspection(
                                         for:
@@ -103,6 +108,7 @@ struct SupervisorMapReviewView: View {
                                 )
                             }
 
+                        HStack(spacing: 8) {
                             Button("1/4") {
 
                                 Task {
@@ -217,6 +223,7 @@ struct SupervisorMapReviewView: View {
     }
 
     private func refreshChecks() async {
+        await driverStore.syncFromCloud()
         await mapAssignmentStore.syncFromCloud()
         await reviewRequestStore.syncFromCloud()
         await inspectionStore.syncFromCloud()

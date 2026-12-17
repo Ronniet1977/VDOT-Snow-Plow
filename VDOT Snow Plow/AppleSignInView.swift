@@ -147,39 +147,7 @@ struct AppleSignInView: View {
                     return
                 }
 
-                // Fresh install:
-                // first Apple account claims the default Admin.
-                if userStore.users.count == 1,
-                   var defaultAdmin =
-                    userStore.users.first,
-                   defaultAdmin.role == .admin,
-                   defaultAdmin.appleUserID == nil {
-
-                    defaultAdmin.appleUserID =
-                        credential.user
-
-                    do {
-
-                        try await userStore
-                            .saveAndWait(
-                                defaultAdmin
-                            )
-
-                        print(
-                            "👑 Default admin linked to Apple account:",
-                            defaultAdmin.name
-                        )
-
-                        return
-
-                    } catch {
-
-                        print(
-                            "❌ Default admin Apple link failed:",
-                            error
-                        )
-                    }
-                }
+                // ContentView owns the owner-only bootstrap after sign-in.
 
                 // Normal new user:
                 // send them to Request Access.
