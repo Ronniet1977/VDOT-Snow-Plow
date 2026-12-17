@@ -22,9 +22,7 @@ final class MapReviewInspectionStore:
 
         do {
 
-            inspections =
-                try await cloud
-                    .fetchInspections()
+            try await refreshConfirmed()
 
             print(
                 "☁️ Map review inspections synced:",
@@ -38,6 +36,14 @@ final class MapReviewInspectionStore:
                 error
             )
         }
+    }
+
+    func refreshConfirmed() async throws {
+        let fetched = try await cloud.fetchInspections()
+        // Inspection entries are append-only. Preserve a confirmed Done
+        // while CloudKit queries catch up.
+        inspections = Array(Dictionary((inspections + fetched).map { ($0.id, $0) },
+                                       uniquingKeysWith: { _, new in new }).values)
     }
 
     func saveInspection(
