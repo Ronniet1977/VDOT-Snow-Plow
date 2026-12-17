@@ -433,7 +433,8 @@ struct AdminTimeHomeView: View {
                                         roleAssignmentStore:
                                             roleAssignmentStore,
                                         inspectionStore:
-                                            inspectionStore
+                                            inspectionStore,
+                                        reviewRequestStore: reviewRequestStore
                                     )
                                 } label: {
                                     tile("Status Board", "Crew hours and map assignments", "clock.fill", .blue)
@@ -452,9 +453,9 @@ struct AdminTimeHomeView: View {
                                 }
                                 if account.role == .supervisor || account.isAlsoSupervisor {
                                     NavigationLink {
-                                        SupervisorMapReviewView(reviewRequestStore: reviewRequestStore, driverStore: driverStore, supervisorUser: account)
+                                        SupervisorMapReviewView(reviewRequestStore: reviewRequestStore, driverStore: driverStore, supervisorUser: account, userStore: userStore, roleAssignmentStore: roleAssignmentStore)
                                     } label: {
-                                        tile("Pending Map Checks", "Review driver requests", "checklist", .orange)
+                                        tile("Pending Map Checks", "Review map check requests", "checklist", .orange)
                                     }
                                 }
                                 if account.isAlsoDriver, let driverID = account.driverID,
