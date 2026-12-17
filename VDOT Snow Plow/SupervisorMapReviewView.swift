@@ -18,6 +18,7 @@ struct SupervisorMapReviewView: View {
         DriverMapAssignmentStore.shared
 
     @ObservedObject var driverStore: CrewDriverStore
+    @State private var openingMap: DriverMapAssignment?
     let supervisorUser: AppUser
 
     var body: some View {
@@ -86,6 +87,24 @@ struct SupervisorMapReviewView: View {
                         .foregroundStyle(
                             .secondary
                         )
+
+                        Button {
+                            // Use the live assignment, not a map-number search, so the
+                            // preview opens in the requesting driver's original storm.
+                            openingMap = mapAssignmentStore.activeAssignments.first {
+                                $0.id == request.assignmentID &&
+                                $0.driverID == request.driverID &&
+                                $0.mapNumber == request.mapNumber
+                            }
+                        } label: {
+                            Label("View Map \(request.mapNumber)", systemImage: "map")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!mapAssignmentStore.activeAssignments.contains {
+                            $0.id == request.assignmentID &&
+                            $0.driverID == request.driverID &&
+                            $0.mapNumber == request.mapNumber
+                        })
 
                         if let latest =
                                 inspectionStore
@@ -220,6 +239,20 @@ struct SupervisorMapReviewView: View {
             await NotificationManager.shared.subscribeForMapAssignmentUpdates()
         }
         .refreshable { await refreshChecks() }
+        .sheet(item: $openingMap) { assignment in
+            NavigationStack {
+                VDOTSnowMapNativeView(
+                    initialMapNumber: assignment.mapNumber,
+                    stormID: assignment.stormID,
+                    currentUser: supervisorUser
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { openingMap = nil }
+                    }
+                }
+            }
+        }
     }
 
     private func refreshChecks() async {
