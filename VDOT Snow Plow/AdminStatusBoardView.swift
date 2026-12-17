@@ -420,16 +420,11 @@ struct AdminStatusBoardView: View {
                 }
                 
                 if supervisorCategory == nil || clocksAvailable {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            crewFilterMenu
-                            clockFilterMenu
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            crewFilterMenu
-                            clockFilterMenu
-                        }
+                    HStack(alignment: .center, spacing: 12) {
+                        crewFilterMenu
+                        clockFilterMenu
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     Text("\(filteredActiveDrivers.count) of \(activeDrivers.count) drivers")
                         .font(.caption).foregroundStyle(.secondary)
                     if supervisorCategory == nil && crewGroupFilter != .all && canManageTimes {
@@ -1040,10 +1035,17 @@ struct AdminStatusBoardView: View {
                     }
                 }
             } label: {
-                Label("Group: \(crewGroupFilter.displayName)", systemImage: "person.2")
-                    .font(.subheadline)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    Image(systemName: "person.2")
+                    Text("Group: \(crewGroupFilter.displayName)")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline)
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
         }
@@ -1058,10 +1060,17 @@ struct AdminStatusBoardView: View {
                     }
                 }
             } label: {
-                Label("Status: \(statusFilter.rawValue)", systemImage: "line.3.horizontal.decrease")
-                    .font(.subheadline)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                    Text("Status: \(statusFilter.rawValue)")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline)
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
         }
@@ -1476,17 +1485,11 @@ private struct DriverStatusCard: View {
             }
             if showClock || (hasActiveStorm && canEdit) {
                 Divider()
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        historyAction
-                        Spacer(minLength: 0)
-                        assignAction
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        historyAction
-                        assignAction
-                    }
+                HStack(spacing: 12) {
+                    historyAction
+                    assignAction
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(
@@ -1520,10 +1523,15 @@ private struct DriverStatusCard: View {
     @ViewBuilder private var historyAction: some View {
         if showClock {
             Button(action: onHistory) {
-                Label("Time History", systemImage: "clock.arrow.circlepath")
-                    .font(.subheadline)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minHeight: 44)
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text("Time History")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("View or edit time history for \(driver.name)")
@@ -1533,10 +1541,15 @@ private struct DriverStatusCard: View {
     @ViewBuilder private var assignAction: some View {
         if hasActiveStorm && canEdit {
             Button(action: onAssignMap) {
-                Label("Assign Map", systemImage: "map.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minHeight: 44)
+                HStack(spacing: 6) {
+                    Image(systemName: "map.fill")
+                    Text("Assign Map")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
         }
