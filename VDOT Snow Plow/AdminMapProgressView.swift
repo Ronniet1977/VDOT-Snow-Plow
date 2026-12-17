@@ -354,7 +354,9 @@ struct AdminMapProgressView: View {
             currentStorm = storms.first { $0.isActive && $0.storm.end == nil }?.storm
             historyError = nil
             guard currentStorm != nil else { checks = [:]; return }
-            let inspections = try await CloudMapReviewInspectionService.shared.fetchInspections()
+            let requests = try await CloudMapReviewRequestService.shared.fetchRequests()
+            let inspections = MapReviewRequest.currentInspections(requests: requests,
+                inspections: try await CloudMapReviewInspectionService.shared.fetchInspections())
             guard token == refreshID else { return }
             checks = Dictionary(inspections.map { ($0.assignmentID, $0) },
                                 uniquingKeysWith: { $0.checkedAt > $1.checkedAt ? $0 : $1 })
