@@ -28,6 +28,8 @@ struct VDOTSnowMapNativeView: View {
     
     @State private var loadedMap =
     ""
+
+    @State private var mapRedrawID = UUID()
     
     let initialMapNumber: String?
     let stormID: UUID?
@@ -150,6 +152,7 @@ struct VDOTSnowMapNativeView: View {
                     sharedDrawings:
                         sharedDrawingStore.drawings,
                     drawingRole: effectiveDrawingRole,
+                    redrawID: mapRedrawID,
                     drawingEnabled:
                         $drawingEnabled,
                     strokes:
@@ -314,6 +317,9 @@ struct VDOTSnowMapNativeView: View {
         .navigationBarTitleDisplayMode(
             .inline
         )
+        .onAppear {
+            mapRedrawID = UUID()
+        }
         .task {
             
             await loadMapNumbers()

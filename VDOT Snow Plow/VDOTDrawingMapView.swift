@@ -13,6 +13,7 @@ struct VDOTDrawingMapView: UIViewRepresentable {
     let sharedDrawings:
         [SharedMapDrawing]
     var drawingRole: AppUserRole? = nil
+    var redrawID: UUID? = nil
     
     @Binding var drawingEnabled: Bool
     @Binding var strokes: [VDOTDrawingStroke]
@@ -82,102 +83,110 @@ struct VDOTDrawingMapView: UIViewRepresentable {
             mapView.isPitchEnabled = true
         }
         
-        mapView.removeOverlays(
-            mapView.overlays
-        )
-        
-        var routeOverlays:
-        [MKPolyline] = []
-        
-        for route in routes {
-            
-            routeOverlays.append(
-                contentsOf:
-                    route.polylines
-            )
+        let coordinator = context.coordinator
+        let mapChanged = coordinator.lastMapNumber != mapNumber
+        let routeOverlays = routes.flatMap { $0.polylines }
+        let routeIDs = routeOverlays.map { ObjectIdentifier($0) }
+        let routesChanged = mapChanged || coordinator.routeIDs != routeIDs
+
+        // Keep route overlays in place while drawing data refreshes. Removing every
+        // overlay on every SwiftUI update can leave MapKit waiting for camera movement.
+        if routesChanged {
+            mapView.removeOverlays(coordinator.routeOverlays)
+            mapView.addOverlays(routeOverlays, level: .aboveRoads)
+            coordinator.routeOverlays = routeOverlays
+            coordinator.routeIDs = routeIDs
         }
-        
-        mapView.addOverlays(
-            routeOverlays,
-            level: .aboveRoads
-        )
-        
-        for stroke in strokes {
-            
-            guard
-                stroke.coordinates.count > 1
-            else {
-                continue
-            }
-            
-            let polyline =
-            MKPolyline(
-                coordinates:
-                    stroke.coordinates,
-                count:
-                    stroke.coordinates.count
-            )
-            
-            // Match temporary unsynced strokes to their workflow color.
-            switch drawingRole {
-            case .supervisor:
-                polyline.title = "SHARED_SUPERVISOR"
-            case .admin:
-                polyline.title = "SHARED_ADMIN"
-            case .driver, nil:
-                polyline.title = "USER_DRAWING"
-            }
-            
-            mapView.addOverlay(
-                polyline,
-                level: .aboveLabels
-            )
+
+        let visibleSharedDrawings = sharedDrawings.filter { $0.mapNumber == mapNumber }
+        let strokeCoordinates = strokes.map { stroke in
+            stroke.coordinates.map { SavedCoordinate($0) }
         }
-        
-        for drawing in sharedDrawings {
+        let drawingsChanged = mapChanged ||
+            coordinator.sharedDrawingSnapshot != visibleSharedDrawings ||
+            coordinator.localDrawingSnapshot != strokeCoordinates ||
+            coordinator.lastDrawingRole != drawingRole
 
-            let coordinates =
-                drawing.coordinates
-                    .map {
-                        $0.coordinate
-                    }
+        if drawingsChanged {
+            mapView.removeOverlays(coordinator.drawingOverlays)
+            var drawingOverlays: [MKPolyline] = []
 
-            guard coordinates.count > 1
-            else {
-                continue
-            }
+            for stroke in strokes {
 
-            let polyline =
+                guard
+                    stroke.coordinates.count > 1
+                else {
+                    continue
+                }
+
+                let polyline =
                 MKPolyline(
                     coordinates:
-                        coordinates,
+                        stroke.coordinates,
                     count:
-                        coordinates.count
+                        stroke.coordinates.count
                 )
 
-            switch drawing.createdByRole {
+                // Match temporary unsynced strokes to their workflow color.
+                switch drawingRole {
+                case .supervisor:
+                    polyline.title = "SHARED_SUPERVISOR"
+                case .admin:
+                    polyline.title = "SHARED_ADMIN"
+                case .driver, nil:
+                    polyline.title = "USER_DRAWING"
+                }
 
-            case .driver:
-                polyline.title =
-                    "SHARED_DRIVER"
-
-            case .supervisor:
-                polyline.title =
-                    "SHARED_SUPERVISOR"
-
-            case .admin:
-                polyline.title =
-                    "SHARED_ADMIN"
+                drawingOverlays.append(polyline)
             }
 
-            mapView.addOverlay(
-                polyline,
-                level:
-                    .aboveLabels
-            )
+            for drawing in visibleSharedDrawings {
+
+                let coordinates =
+                    drawing.coordinates
+                        .map {
+                            $0.coordinate
+                        }
+
+                guard coordinates.count > 1
+                else {
+                    continue
+                }
+
+                let polyline =
+                    MKPolyline(
+                        coordinates:
+                            coordinates,
+                        count:
+                            coordinates.count
+                    )
+
+                switch drawing.createdByRole {
+
+                case .driver:
+                    polyline.title =
+                        "SHARED_DRIVER"
+
+                case .supervisor:
+                    polyline.title =
+                        "SHARED_SUPERVISOR"
+
+                case .admin:
+                    polyline.title =
+                        "SHARED_ADMIN"
+                }
+
+                drawingOverlays.append(polyline)
+            }
+
+            mapView.addOverlays(drawingOverlays, level: .aboveLabels)
+            coordinator.drawingOverlays = drawingOverlays
+            coordinator.sharedDrawingSnapshot = visibleSharedDrawings
+            coordinator.localDrawingSnapshot = strokeCoordinates
+            coordinator.lastDrawingRole = drawingRole
         }
-        
-        if context.coordinator.lastMapNumber != mapNumber {
+
+        if mapChanged {
             
             context.coordinator.lastMapNumber =
             mapNumber
@@ -207,11 +216,17 @@ struct VDOTDrawingMapView: UIViewRepresentable {
                         bottom: 60,
                         right: 40
                     ),
-                animated: true
+                animated: false
             )
             
             context.coordinator.hasZoomed =
             true
+        }
+
+        let appearedAgain = coordinator.lastRedrawID != redrawID
+        coordinator.lastRedrawID = redrawID
+        if routesChanged || drawingsChanged || appearedAgain {
+            coordinator.requestOverlayRedraw(on: mapView)
         }
     }
     
@@ -236,7 +251,44 @@ struct VDOTDrawingMapView: UIViewRepresentable {
         [CLLocationCoordinate2D] = []
         
         var hasZoomed = false
-        
+
+        var routeIDs: [ObjectIdentifier] = []
+        var routeOverlays: [MKPolyline] = []
+        var drawingOverlays: [MKPolyline] = []
+        var sharedDrawingSnapshot: [SharedMapDrawing] = []
+        var localDrawingSnapshot: [[SavedCoordinate]] = []
+        var lastDrawingRole: AppUserRole?
+        var lastRedrawID: UUID?
+        private var redrawScheduled = false
+        private var needsRedrawAfterRender = false
+
+        // A redraw after SwiftUI commits its update handles newly attached renderers.
+        // Request one additional invalidation after MapKit completes rendering, without
+        // changing the visible region or creating an endless redraw loop.
+        func requestOverlayRedraw(on mapView: MKMapView) {
+            needsRedrawAfterRender = true
+            guard !redrawScheduled else { return }
+            redrawScheduled = true
+            DispatchQueue.main.async { [weak self, weak mapView] in
+                guard let self, let mapView else { return }
+                self.redrawScheduled = false
+                self.invalidateDrawingRenderers(on: mapView)
+            }
+        }
+
+        private func invalidateDrawingRenderers(on mapView: MKMapView) {
+            for overlay in drawingOverlays {
+                mapView.renderer(for: overlay)?.setNeedsDisplay()
+            }
+            mapView.setNeedsDisplay()
+        }
+
+        func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
+            guard fullyRendered, needsRedrawAfterRender else { return }
+            needsRedrawAfterRender = false
+            invalidateDrawingRenderers(on: mapView)
+        }
+
         init(
             drawingEnabled: Binding<Bool>,
             strokes:
