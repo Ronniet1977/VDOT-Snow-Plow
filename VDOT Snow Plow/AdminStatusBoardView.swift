@@ -84,8 +84,11 @@ struct AdminStatusBoardView: View {
     CrewGroupFilter = .all
     @State private var showingEndStormConfirmation =
         false
-    @State private var stormShareURL: URL?
-    @State private var showingStormShare = false
+    private struct StormShareItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+    @State private var stormShareItem: StormShareItem?
     @State private var isEndingStorm = false
     @State private var finishMapError: String?
     @State private var finishingMapIDs: Set<UUID> = []
@@ -296,6 +299,9 @@ struct AdminStatusBoardView: View {
     var body: some View {
         
         List {
+            if mapAssignmentStore.refreshFailed {
+                Section { MapSyncWarning(store: mapAssignmentStore) }
+            }
             if canManageTimes {
                 Section {
                     if statusStore.isBusy { ProgressView("Synchronizing shared clocks…") }
@@ -724,9 +730,8 @@ struct AdminStatusBoardView: View {
                 }
             }
         }
-        .navigationTitle(
-            "Status Board"
-        )
+        .navigationTitle("Status Board")
+        .navigationBarTitleDisplayMode(.inline)
         .disabled(isEndingStorm)
         .overlay {
             if isEndingStorm {
@@ -734,11 +739,6 @@ struct AdminStatusBoardView: View {
                     .padding()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
-        }
-        .safeAreaInset(edge: .top) {
-            MapSyncWarning(store: mapAssignmentStore)
-                .frame(maxWidth: .infinity)
-                .background(.regularMaterial)
         }
         .refreshable {
             
@@ -920,12 +920,7 @@ struct AdminStatusBoardView: View {
 
 
                     if let exportURL {
-
-                        stormShareURL =
-                            exportURL
-
-                        showingStormShare =
-                            true
+                        stormShareItem = StormShareItem(url: exportURL)
                     }
                 }
             }
@@ -1083,19 +1078,8 @@ struct AdminStatusBoardView: View {
                 )
             }
         }
-        .sheet(
-            isPresented:
-                $showingStormShare
-        ) {
-
-            if let stormShareURL {
-
-                ShareSheet(
-                    items: [
-                        stormShareURL
-                    ]
-                )
-            }
+        .sheet(item: $stormShareItem) { item in
+            ShareSheet(items: [item.url])
         }
     }
     

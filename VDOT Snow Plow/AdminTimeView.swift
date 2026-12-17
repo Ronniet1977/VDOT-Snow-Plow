@@ -597,8 +597,11 @@ struct TimekeeperSummaryView: View {
     @State private var selectedDay: Date?
     @State private var mode: SummaryMode = .daily
     @State private var asOf = Date()
-    @State private var shareURL: URL?
-    @State private var showingShare = false
+    private struct ShareItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+    @State private var shareItem: ShareItem?
     @State private var exportError: String?
 
     private enum SummaryMode: String, CaseIterable, Identifiable {
@@ -690,8 +693,8 @@ struct TimekeeperSummaryView: View {
             chooseDriverIfNeeded()
         }
         .onChange(of: selectedDriverID) { _, _ in selectedDay = nil }
-        .sheet(isPresented: $showingShare) {
-            if let shareURL { ShareSheet(items: [shareURL]) }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: [item.url])
         }
         .alert("Unable to export", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("OK", role: .cancel) { exportError = nil }
@@ -814,8 +817,8 @@ struct TimekeeperSummaryView: View {
     private func export(storm: Storm, driver: DriverChoice, report: TimekeeperReport, days: [TimekeeperReport.Day]) {
         guard statusStore.isReady, !statusStore.isBusy, !report.hasReviewIssue, !days.isEmpty else { return }
         do {
-            shareURL = try TimekeeperReport.exportCSV(storm: storm, driver: driver.name, truck: driver.truck, category: driver.category, asOf: asOf, days: days, hasOpenClocks: report.hasOpenClocks)
-            showingShare = true
+            let url = try TimekeeperReport.exportCSV(storm: storm, driver: driver.name, truck: driver.truck, category: driver.category, asOf: asOf, days: days, hasOpenClocks: report.hasOpenClocks)
+            shareItem = ShareItem(url: url)
         } catch { exportError = error.localizedDescription }
     }
 }
