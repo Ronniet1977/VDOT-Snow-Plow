@@ -1,6 +1,5 @@
 import SwiftUI
 import Combine
-import MessageUI
 
 struct AdminStatusBoardView: View {
     private enum StatusFilter: String, CaseIterable, Identifiable {
@@ -76,11 +75,9 @@ struct AdminStatusBoardView: View {
     
     @State private var openingMap:
     MapNumberSelection?
-    @State private var mapCheckMessage:
-    MapCheckMessage?
-    
-    @StateObject private var supervisorStore =
-    SupervisorSettingsStore()
+    @ObservedObject var reviewRequestStore: MapReviewRequestStore
+    @State private var mapCheckError: String?
+    @State private var validatingMapCheckIDs: Set<UUID> = []
     
     @State private var showingNewStorm =
     false
@@ -574,31 +571,30 @@ struct AdminStatusBoardView: View {
                                 }
                             },
 
-                            onMessageSupervisor: { assignment in
-
-                                let contacts =
-                                    supervisorStore
-                                        .supervisors(
-                                            for:
-                                                driver.category
-                                        )
-
-                                let recipients =
-                                    contacts
-                                        .map {
-                                            $0.phoneNumber
-                                        }
-                                        .filter {
-                                            $0.isEmpty == false
-                                        }
-
-                                mapCheckMessage =
-                                    MapCheckMessage(
-                                        mapNumber:
-                                            assignment.mapNumber,
-                                        recipients:
-                                            recipients
-                                    )
+                            requestedMapIDs: Set(reviewRequestStore.requests.map(\.assignmentID)),
+                            requestingMapIDs: reviewRequestStore.requestingAssignmentIDs.union(validatingMapCheckIDs),
+                            onRequestMapCheck: { assignment in
+                                guard canManageTimes,
+                                      validatingMapCheckIDs.insert(assignment.id).inserted else { return }
+                                Task {
+                                    defer { validatingMapCheckIDs.remove(assignment.id) }
+                                    guard await mapAssignmentStore.syncFromCloud(),
+                                          canManageTimes,
+                                          stormStore.activeStormID == assignment.stormID,
+                                          mapAssignmentStore.activeAssignments.contains(where: {
+                                              $0.id == assignment.id &&
+                                              $0.driverID == driver.id &&
+                                              $0.mapNumber == assignment.mapNumber
+                                          }) else {
+                                        mapCheckError = "This map assignment could not be confirmed. Refresh and try again."
+                                        return
+                                    }
+                                    do {
+                                        try await reviewRequestStore.requestReviewConfirmed(assignment: assignment)
+                                    } catch {
+                                        mapCheckError = "Map \(assignment.mapNumber): \(error.localizedDescription)"
+                                    }
+                                }
                             },
 
                             onOpenMap: { mapNumber in
@@ -684,7 +680,7 @@ struct AdminStatusBoardView: View {
             }
         }
         .refreshable {
-            
+            await reviewRequestStore.syncFromCloud()
             await mapAssignmentStore.syncFromCloud()
             await acknowledgementStore.syncFromCloud()
             
@@ -713,7 +709,7 @@ struct AdminStatusBoardView: View {
             Text(finishMapError ?? "")
         }
         .task {
-
+            await reviewRequestStore.syncFromCloud()
             await mapAssignmentStore
                 .syncFromCloud()
             
@@ -731,6 +727,7 @@ struct AdminStatusBoardView: View {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) } catch { break }
                 if !isEndingStorm && !statusStore.isBusy { await refreshClocks() }
+                await reviewRequestStore.syncFromCloud()
             }
         }
         .alert("Clock change not confirmed", isPresented: Binding(
@@ -975,34 +972,12 @@ struct AdminStatusBoardView: View {
                 )
             }
         }
-        .sheet(
-            item: $mapCheckMessage
-        ) { item in
-            
-            if MFMessageComposeViewController
-                .canSendText() {
-                
-                MessageComposer(
-                    recipients:
-                        item.recipients,
-                    
-                    body:
-                        "Can you please go check Map #\(item.mapNumber)?"
-                )
-                
-            } else {
-                
-                ContentUnavailableView(
-                    "Messages Unavailable",
-                    systemImage:
-                        "message.slash",
-                    description:
-                        Text(
-                            "This device cannot send text messages."
-                        )
-                )
-            }
-        }
+        .alert("Map Check Not Confirmed", isPresented: Binding(
+            get: { mapCheckError != nil },
+            set: { if !$0 { mapCheckError = nil } }
+        )) {
+            Button("OK") { mapCheckError = nil }
+        } message: { Text(mapCheckError ?? "") }
         .sheet(
             item:
                 $assigningDriver
@@ -1131,15 +1106,6 @@ struct AdminStatusBoardView: View {
     }
 }
 
-private struct MapCheckMessage:
-    Identifiable {
-    
-    let id = UUID()
-    
-    let mapNumber: String
-    let recipients: [String]
-}
-
 private struct MapNumberSelection:
     Identifiable {
 
@@ -1245,8 +1211,9 @@ private struct DriverStatusCard: View {
     let onFinishMap:
     (DriverMapAssignment) -> Void
     
-    let onMessageSupervisor:
-    (DriverMapAssignment) -> Void
+    let requestedMapIDs: Set<UUID>
+    let requestingMapIDs: Set<UUID>
+    let onRequestMapCheck: (DriverMapAssignment) -> Void
     
     let onOpenMap:
     (String) -> Void
@@ -1440,29 +1407,24 @@ private struct DriverStatusCard: View {
                             }
                             .buttonStyle(.plain)
 
-                            Spacer()
-
-                            Spacer()
+                            Spacer(minLength: 4)
 
                             if canEdit {
 
+                                let requested = requestedMapIDs.contains(assignment.id)
+                                let sending = requestingMapIDs.contains(assignment.id)
                                 Button {
-
-                                    onMessageSupervisor(
-                                        assignment
-                                    )
-
+                                    onRequestMapCheck(assignment)
                                 } label: {
-
-                                    Image(
-                                        systemName:
-                                            "message.fill"
+                                    Label(
+                                        sending ? "Sending…" : (requested ? "Requested" : "Map Check"),
+                                        systemImage: requested ? "checkmark.circle" : "checkmark.shield"
                                     )
-                                    .accessibilityLabel("Message supervisor")
+                                    .font(.subheadline)
+                                    .accessibilityLabel(sending ? "Sending map check" : (requested ? "Map check requested" : "Request supervisor map check"))
                                 }
-                                .buttonStyle(
-                                    .bordered
-                                )
+                                .buttonStyle(.bordered)
+                                .disabled(requested || sending || latestInspection(for: assignment) != nil)
 
                                 Button("Finish") {
 
