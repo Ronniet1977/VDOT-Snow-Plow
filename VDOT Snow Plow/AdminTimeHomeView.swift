@@ -449,6 +449,11 @@ struct AdminTimeHomeView: View {
                                     } label: {
                                         tile("Timekeeper Summary", "Individual daily and storm timesheets", "list.clipboard", .teal)
                                     }
+                                    NavigationLink {
+                                        TimekeeperSharingPilotView(admin: account)
+                                    } label: {
+                                        tile("Clock Sharing Test", "Test-only private iCloud sharing", "lock.icloud", .orange)
+                                    }
                                 }
                                 if account.role == .supervisor || account.isAlsoSupervisor {
                                     NavigationLink {

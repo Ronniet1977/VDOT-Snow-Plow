@@ -1,4 +1,7 @@
 import SwiftUI
+import CloudKit
+import UIKit
+import Combine
 
 struct AdminTimeView: View {
     
@@ -926,5 +929,337 @@ private struct TimekeeperReport {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("VDOT-Timekeeper-LOCAL-REVIEW-\(UUID().uuidString).csv")
         try lines.joined(separator: "\r\n").write(to: url, atomically: true, encoding: .utf8)
         return url
+    }
+}
+
+// Build 52: isolated private CloudKit permission/concurrency pilot. No production
+// time blocks, driver identities, storms, payroll records, or public database writes.
+struct TimekeeperSharingPilotView: View {
+    @StateObject private var pilot: TimekeeperSharingPilotStore
+    @State private var shareLink = ""
+    @State private var showingInvitation = false
+    @State private var showingCreateConfirmation = false
+
+    init(admin: AppUser) {
+        _pilot = StateObject(wrappedValue: TimekeeperSharingPilotStore(admin: admin))
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Label("Test only — not payroll", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("This dummy clock is independent of Status Board, existing storms and every driver's local hours. The private invitation must be accepted using the intended iCloud account.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Create or Join a Test") {
+                Button("Create Private Test Clock") { showingCreateConfirmation = true }
+                    .disabled(pilot.isBusy || pilot.hasSavedTest)
+                TextField("Private invitation URL", text: $shareLink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                Button("Accept Invitation") {
+                    Task { await pilot.accept(link: shareLink); if pilot.payload != nil { shareLink = "" } }
+                }
+                .disabled(pilot.isBusy || pilot.hasSavedTest || shareLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Refresh Test Clock") { Task { await pilot.refresh() } }
+                    .disabled(pilot.isBusy || !pilot.hasSavedTest)
+            }
+            if let payload = pilot.payload {
+                Section("CloudKit Access") {
+                    LabeledContent("Permission", value: pilot.permissionLabel)
+                    LabeledContent("Database", value: pilot.isOwner ? "Private" : "Shared")
+                    if pilot.isOwner, let share = pilot.share {
+                        Button("Manage Private Invitations") { showingInvitation = true }
+                        if let url = share.url { ShareLink(item: url) { Label("Copy or Share Invitation URL", systemImage: "square.and.arrow.up") } }
+                        Text("Invite your other test account as View Only first; then use Manage Invitations to change it to Can Make Changes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Dummy Clock") {
+                    LabeledContent("Status", value: payload.status)
+                    LabeledContent("Revision", value: String(payload.revision))
+                    LabeledContent("Changed", value: payload.updatedAt.formatted(date: .abbreviated, time: .standard))
+                    if pilot.canWrite {
+                        ForEach(["PUSH", "STAND BY", "BROKE", "OFF DUTY"], id: \.self) { status in
+                            Button(status) { Task { await pilot.changeStatus(to: status) } }
+                                .disabled(pilot.isBusy || payload.status == status)
+                        }
+                    } else {
+                        Label("Clock controls locked", systemImage: "lock.fill").foregroundStyle(.secondary)
+                        if pilot.isReadOnly {
+                            Button("Verify CloudKit Rejects Test Write") { Task { await pilot.probeReadOnlyPermission() } }
+                                .disabled(pilot.isBusy)
+                            Text("Attempts only a harmless change to this dummy record. A permission denial confirms the cloud is enforcing read-only access.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if pilot.isBusy { ProgressView("Contacting iCloud…") }
+            if let message = pilot.message { Section("Result") { Text(message).font(.subheadline) } }
+        }
+        .navigationTitle("Clock Sharing Test")
+        .task { await pilot.refresh() }
+        .refreshable { await pilot.refresh() }
+        .confirmationDialog("Create an isolated dummy clock?", isPresented: $showingCreateConfirmation, titleVisibility: .visible) {
+            Button("Create Test Clock") { Task { await pilot.create() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("No existing clock records will be uploaded. This creates a private CloudKit test record only.") }
+        .sheet(isPresented: $showingInvitation, onDismiss: { Task { await pilot.refresh() } }) {
+            if let share = pilot.share, pilot.isOwner {
+                TimekeeperPilotShareController(share: share, container: pilot.container) { result in
+                    pilot.reportInvitationResult(result)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private final class TimekeeperSharingPilotStore: ObservableObject {
+    struct Payload: Codable {
+        var marker = "VDOT_TIMEKEEPER_PERMISSION_PILOT_V1"
+        var status = "OFF DUTY"
+        var revision = 0
+        var updatedAt = Date()
+    }
+    private struct Locator: Codable {
+        let recordName: String
+        let zoneName: String
+        let ownerName: String
+        let owner: Bool
+        init(recordID: CKRecord.ID, owner: Bool) {
+            recordName = recordID.recordName
+            zoneName = recordID.zoneID.zoneName
+            ownerName = recordID.zoneID.ownerName
+            self.owner = owner
+        }
+        var recordID: CKRecord.ID {
+            CKRecord.ID(recordName: recordName, zoneID: CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName))
+        }
+    }
+    enum PilotError: LocalizedError {
+        case notAdmin, invalidShare, invalidRecord, missingSave, noTest, readOnly, stale
+        var errorDescription: String? {
+            switch self {
+            case .notAdmin: return "An active administrator is required for this isolated test."
+            case .invalidShare: return "This is not an invited private VDOT clock test share."
+            case .invalidRecord: return "The record is not a valid test clock. No change was made."
+            case .missingSave: return "CloudKit did not confirm the requested save. Refresh before trying again."
+            case .noTest: return "Create or accept a test clock first."
+            case .readOnly: return "CloudKit has not granted read/write permission."
+            case .stale: return "Another device changed the test clock. Refresh and review before retrying."
+            }
+        }
+    }
+
+    let container = CKContainer.default()
+    private let admin: AppUser
+    private let storageKey: String
+    private let recordType = "TimekeeperClockPilot"
+    private let zonePrefix = "VDOTTimekeeperPilot-"
+    private let recordPrefix = "vdot-timekeeper-pilot-"
+    private var locator: Locator?
+    private var record: CKRecord?
+    @Published private(set) var payload: Payload?
+    @Published private(set) var share: CKShare?
+    @Published private(set) var isBusy = false
+    @Published private(set) var message: String?
+
+    init(admin: AppUser) {
+        self.admin = admin
+        storageKey = "VDOTTimekeeperSharingPilot.\(admin.id.uuidString)"
+        if let data = UserDefaults.standard.data(forKey: storageKey) {
+            locator = try? JSONDecoder().decode(Locator.self, from: data)
+        }
+    }
+    var hasSavedTest: Bool { locator != nil }
+    var isOwner: Bool { locator?.owner == true && share?.currentUserParticipant?.role == .owner }
+    var canWrite: Bool {
+        guard admin.isActive, admin.role == .admin,
+              let share, share.publicPermission == .none,
+              let participant = share.currentUserParticipant,
+              participant.acceptanceStatus == .accepted else { return false }
+        return participant.role == .owner || participant.permission == .readWrite
+    }
+    var isReadOnly: Bool {
+        guard let share, share.publicPermission == .none, let participant = share.currentUserParticipant,
+              participant.acceptanceStatus == .accepted else { return false }
+        return participant.permission == .readOnly
+    }
+    var permissionLabel: String {
+        if isOwner { return "Owner" }
+        if canWrite { return "Read / Write" }
+        if isReadOnly { return "Read Only" }
+        return "Not verified"
+    }
+    private func requireAdmin() throws {
+        guard admin.isActive, admin.role == .admin else { throw PilotError.notAdmin }
+    }
+    private func database(for locator: Locator) -> CKDatabase {
+        locator.owner ? container.privateCloudDatabase : container.sharedCloudDatabase
+    }
+    private func isPilotID(_ id: CKRecord.ID) -> Bool {
+        id.recordName.hasPrefix(recordPrefix) && id.zoneID.zoneName.hasPrefix(zonePrefix)
+    }
+    private func remember(_ item: Locator) throws {
+        locator = item
+        UserDefaults.standard.set(try JSONEncoder().encode(item), forKey: storageKey)
+    }
+    private func decode(_ record: CKRecord) throws -> Payload {
+        guard record.recordType == recordType, isPilotID(record.recordID),
+              let data = record["payload"] as? Data else { throw PilotError.invalidRecord }
+        let decoded = try JSONDecoder().decode(Payload.self, from: data)
+        guard decoded.marker == "VDOT_TIMEKEEPER_PERMISSION_PILOT_V1",
+              ["PUSH", "STAND BY", "BROKE", "OFF DUTY"].contains(decoded.status), decoded.revision >= 0 else { throw PilotError.invalidRecord }
+        return decoded
+    }
+    private func clearDisplayedState() {
+        record = nil; payload = nil; share = nil
+    }
+    private func load() async throws {
+        guard let locator, isPilotID(locator.recordID) else { throw PilotError.noTest }
+        let db = database(for: locator)
+        let root = try await db.record(for: locator.recordID)
+        let value = try decode(root)
+        guard let shareID = root.share?.recordID,
+              let freshShare = try await db.record(for: shareID) as? CKShare,
+              freshShare.publicPermission == .none,
+              let participant = freshShare.currentUserParticipant,
+              participant.acceptanceStatus == .accepted else { throw PilotError.invalidShare }
+        record = root; payload = value; share = freshShare
+    }
+    private func perform(_ action: () async throws -> Void) async {
+        guard !isBusy else { return }
+        isBusy = true; message = nil
+        defer { isBusy = false }
+        do { try requireAdmin(); try await action() }
+        catch { clearDisplayedState(); message = error.localizedDescription }
+    }
+    func refresh() async {
+        guard locator != nil else { return }
+        await perform { try await load(); message = "Test clock refreshed from CloudKit." }
+    }
+    func create() async {
+        guard locator == nil else { return }
+        await perform {
+            let zone = CKRecordZone(zoneName: zonePrefix + UUID().uuidString)
+            let db = container.privateCloudDatabase
+            let zoneResult = try await db.modifyRecordZones(saving: [zone], deleting: [])
+            guard let savedZone = zoneResult.saveResults[zone.zoneID] else { throw PilotError.missingSave }
+            _ = try savedZone.get()
+            let rootID = CKRecord.ID(recordName: recordPrefix + UUID().uuidString, zoneID: zone.zoneID)
+            let root = CKRecord(recordType: recordType, recordID: rootID)
+            root["payload"] = try JSONEncoder().encode(Payload()) as CKRecordValue
+            let invitation = CKShare(rootRecord: root)
+            invitation.publicPermission = .none
+            invitation[CKShare.SystemFieldKey.title] = "VDOT Dummy Clock Test — No Payroll" as CKRecordValue
+            let result = try await db.modifyRecords(saving: [root, invitation], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
+            guard let savedRoot = result.saveResults[rootID], let savedShare = result.saveResults[invitation.recordID] else { throw PilotError.missingSave }
+            _ = try savedRoot.get(); _ = try savedShare.get()
+            try remember(Locator(recordID: rootID, owner: true))
+            try await load()
+            message = "Private dummy clock created. Manage invitations to add the other test account."
+        }
+    }
+    func accept(link: String) async {
+        guard locator == nil else { return }
+        await perform {
+            guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "https" else { throw PilotError.invalidShare }
+            let metadata: CKShare.Metadata = try await withCheckedThrowingContinuation { continuation in
+                container.fetchShareMetadata(with: url) { result, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else if let result { continuation.resume(returning: result) }
+                    else { continuation.resume(throwing: PilotError.invalidShare) }
+                }
+            }
+            guard metadata.containerIdentifier == container.containerIdentifier,
+                  metadata.share.publicPermission == .none,
+                  let rootID = metadata.hierarchicalRootRecordID, isPilotID(rootID),
+                  metadata.participantRole != .owner else { throw PilotError.invalidShare }
+            if metadata.participantStatus == .pending {
+                _ = try await container.accept(metadata)
+            } else if metadata.participantStatus != .accepted { throw PilotError.invalidShare }
+            let item = Locator(recordID: rootID, owner: false)
+            // Verify the exact test record and share before saving a local handle.
+            let root = try await container.sharedCloudDatabase.record(for: rootID)
+            _ = try decode(root)
+            try remember(item)
+            try await load()
+            message = "Private test invitation accepted. Review CloudKit access before testing."
+        }
+    }
+    func changeStatus(to status: String) async {
+        await perform {
+            guard canWrite, let record, var value = payload, let locator else { throw PilotError.readOnly }
+            guard ["PUSH", "STAND BY", "BROKE", "OFF DUTY"].contains(status), status != value.status else { return }
+            value.status = status; value.revision += 1; value.updatedAt = Date()
+            try await save(value, record: record, locator: locator)
+            try await load()
+            message = "CloudKit confirmed the test clock change."
+        }
+    }
+    private func save(_ value: Payload, record: CKRecord, locator: Locator) async throws {
+        record["payload"] = try JSONEncoder().encode(value) as CKRecordValue
+        do {
+            let result = try await database(for: locator).modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
+            guard let saved = result.saveResults[record.recordID] else { throw PilotError.missingSave }
+            _ = try saved.get()
+        } catch let error as CKError where error.code == .serverRecordChanged {
+            throw PilotError.stale
+        }
+    }
+    func probeReadOnlyPermission() async {
+        await perform {
+            // Deliberately test the cloud ACL using only the isolated dummy record.
+            guard isReadOnly, let record, var value = payload, let locator else { throw PilotError.invalidShare }
+            value.revision += 1
+            do {
+                try await save(value, record: record, locator: locator)
+                try await load()
+                message = "UNEXPECTED: CloudKit accepted the test write. Do not use this sharing setup for real time records."
+            } catch {
+                guard Self.isPermissionDenial(error) else { throw error }
+                try await load()
+                message = "PASS: CloudKit rejected the attempted write with permission denied."
+            }
+        }
+    }
+    private static func isPermissionDenial(_ error: Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        if ckError.code == .permissionFailure { return true }
+        guard ckError.code == .partialFailure,
+              let failures = ckError.partialErrorsByItemID, !failures.isEmpty else { return false }
+        return failures.values.contains { isPermissionDenial($0) } && failures.values.allSatisfy {
+            isPermissionDenial($0) || ($0 as? CKError)?.code == .batchRequestFailed
+        }
+    }
+    func reportInvitationResult(_ result: String) { message = result }
+}
+
+private struct TimekeeperPilotShareController: UIViewControllerRepresentable {
+    let share: CKShare
+    let container: CKContainer
+    let onResult: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
+    func makeUIViewController(context: Context) -> UICloudSharingController {
+        let controller = UICloudSharingController(share: share, container: container)
+        controller.availablePermissions = [.allowPrivate, .allowReadOnly, .allowReadWrite]
+        controller.delegate = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: UICloudSharingController, context: Context) {}
+
+    final class Coordinator: NSObject, UICloudSharingControllerDelegate {
+        let onResult: (String) -> Void
+        init(onResult: @escaping (String) -> Void) { self.onResult = onResult }
+        func itemTitle(for csc: UICloudSharingController) -> String? { "VDOT Dummy Clock Test" }
+        func cloudSharingController(_ csc: UICloudSharingController, failedToSaveShareWithError error: Error) {
+            onResult("Invitation save failed: \(error.localizedDescription)")
+        }
+        func cloudSharingControllerDidSaveShare(_ csc: UICloudSharingController) { onResult("Private invitation settings saved. Refresh the test clock.") }
+        func cloudSharingControllerDidStopSharing(_ csc: UICloudSharingController) { onResult("Sharing stopped. No local time records were changed.") }
     }
 }
