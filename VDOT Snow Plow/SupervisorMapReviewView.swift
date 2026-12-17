@@ -30,7 +30,7 @@ struct SupervisorMapReviewView: View {
             MapSyncWarning(store: mapAssignmentStore)
             let activeIDs = Set(mapAssignmentStore.activeAssignments.map(\.id))
             let pending =
-                reviewRequestStore.requests
+                Array(MapReviewRequest.latestByAssignment(reviewRequestStore.requests).values)
                     .filter { request in
 
                         guard request.status == "pending"
@@ -305,6 +305,10 @@ struct SupervisorMapReviewView: View {
         _ progress: MapReviewProgress,
         for request: MapReviewRequest
     ) -> Bool {
+
+        guard reviewRequestStore.request(for: request.assignmentID)?.id == request.id,
+              mapAssignmentStore.activeAssignments.contains(where: { $0.id == request.assignmentID }),
+              canReview(driverID: request.driverID) else { return false }
 
         guard let latest =
             inspectionStore
