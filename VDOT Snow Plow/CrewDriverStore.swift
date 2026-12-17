@@ -8,6 +8,10 @@ final class CrewDriverStore: ObservableObject {
     @Published var drivers:
     [CrewDriver] = []
     
+    @Published private(set) var pendingRosterChanges: Set<UUID> = []
+    @Published var rosterError: String?
+    private var rosterRevision = 0
+
     private let fileName =
     "CrewDrivers.json"
     
@@ -206,13 +210,50 @@ final class CrewDriverStore: ObservableObject {
         }
     }
     
+    // The manual roster toggle stays at its last confirmed value while saving.
+    func setActiveConfirmed(_ driver: CrewDriver, active: Bool) async {
+        guard drivers.contains(where: { $0.id == driver.id }),
+              !pendingRosterChanges.contains(driver.id) else { return }
+        pendingRosterChanges.insert(driver.id)
+        rosterRevision += 1
+        defer {
+            pendingRosterChanges.remove(driver.id)
+            rosterRevision += 1
+        }
+        do {
+            try await cloud.saveActive(driverID: driver.id, active: active)
+            if let index = drivers.firstIndex(where: { $0.id == driver.id }) {
+                drivers[index].isActive = active
+                save()
+            }
+        } catch {
+            // A failed or ambiguous save must not silently appear successful.
+            rosterError = "\(driver.name): could not confirm the roster change. Refresh and try again. \(error.localizedDescription)"
+        }
+    }
+
     func syncFromCloud() async {
 
         do {
 
-            let cloudDrivers =
-                try await cloud.fetchDrivers()
+            let revision = rosterRevision
+            guard pendingRosterChanges.isEmpty else { return }
+            var cloudDrivers = try await cloud.fetchDrivers()
+            guard revision == rosterRevision, pendingRosterChanges.isEmpty else { return }
 
+            // Query results can lag a record save. A changed roster flag is
+            // confirmed by record ID before it replaces the local flag.
+            for index in cloudDrivers.indices {
+                let item = cloudDrivers[index]
+                if let local = drivers.first(where: { $0.id == item.id }),
+                   local.isActive != item.isActive {
+                    let verified = try await cloud.fetchActive(driverID: item.id)
+                    guard revision == rosterRevision, pendingRosterChanges.isEmpty else { return }
+                    cloudDrivers[index].isActive = verified
+                }
+            }
+
+            guard revision == rosterRevision, pendingRosterChanges.isEmpty else { return }
             for cloudDriver in cloudDrivers {
 
                 if let index =

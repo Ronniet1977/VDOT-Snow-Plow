@@ -73,6 +73,40 @@ final class CloudDriverService {
         )
     }
 
+    // Update only the roster flag on the existing record. Never create a
+    // missing driver or overwrite a concurrent edit to name/truck/category.
+    func saveActive(driverID: UUID, active: Bool) async throws {
+        let id = CKRecord.ID(recordName: driverID.uuidString)
+        let record = try await database.record(for: id)
+        guard record.recordType == "CrewDriver" else {
+            throw RosterError.unexpectedRecord
+        }
+        record["isActive"] = NSNumber(value: active)
+        let saved = try await database.save(record)
+        guard (saved["isActive"] as? NSNumber)?.boolValue == active else {
+            throw RosterError.notConfirmed
+        }
+    }
+
+    func fetchActive(driverID: UUID) async throws -> Bool {
+        let record = try await database.record(for: CKRecord.ID(recordName: driverID.uuidString))
+        guard record.recordType == "CrewDriver",
+              let active = record["isActive"] as? NSNumber else {
+            throw RosterError.unexpectedRecord
+        }
+        return active.boolValue
+    }
+
+    private enum RosterError: LocalizedError {
+        case unexpectedRecord, notConfirmed
+        var errorDescription: String? {
+            switch self {
+            case .unexpectedRecord: return "The shared driver record could not be verified."
+            case .notConfirmed: return "CloudKit did not confirm the requested driver status."
+            }
+        }
+    }
+
     // MARK: - Fetch Drivers
 
     func fetchDrivers()

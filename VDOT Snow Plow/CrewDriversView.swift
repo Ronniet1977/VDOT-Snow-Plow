@@ -75,22 +75,23 @@ struct CrewDriversView: View {
                         
                         Spacer()
                         
+                        if store.pendingRosterChanges.contains(driver.id) {
+                            ProgressView()
+                                .accessibilityLabel("Saving driver status")
+                        }
                         Toggle(
                             "",
-                            isOn:
-                                Binding(
-                                    get: {
-                                        driver.isActive
-                                    },
-                                    set: {
-                                        store.setActive(
-                                            driver,
-                                            active: $0
-                                        )
-                                    }
-                                )
+                            isOn: Binding(
+                                get: {
+                                    store.drivers.first(where: { $0.id == driver.id })?.isActive ?? driver.isActive
+                                },
+                                set: { active in
+                                    Task { await store.setActiveConfirmed(driver, active: active) }
+                                }
+                            )
                         )
                         .labelsHidden()
+                        .disabled(store.pendingRosterChanges.contains(driver.id))
                     }
                 }
                 .onDelete { indexSet in
@@ -108,6 +109,15 @@ struct CrewDriversView: View {
             text: $searchText,
             prompt: "Search driver or truck"
         )
+        .refreshable { await store.syncFromCloud() }
+        .alert("Driver Status Not Saved", isPresented: Binding(
+            get: { store.rosterError != nil },
+            set: { if !$0 { store.rosterError = nil } }
+        )) {
+            Button("OK") { store.rosterError = nil }
+        } message: {
+            Text(store.rosterError ?? "")
+        }
         .navigationTitle(
             "Drivers"
         )
