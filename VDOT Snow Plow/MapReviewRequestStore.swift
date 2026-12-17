@@ -17,7 +17,7 @@ final class MapReviewRequestStore:
         [MapReviewRequest] = []
 
     @Published private(set) var requestingAssignmentIDs: Set<UUID> = []
-    private var confirmedRequests: [UUID: MapReviewRequest] = [:]
+    // Requests are append-only; query delays must not hide a known recheck.
 
     private let cloud =
         CloudMapReviewRequestService.shared
@@ -26,8 +26,7 @@ final class MapReviewRequestStore:
 
         do {
 
-            let fetched = try await cloud.fetchRequests()
-            includeFetched(fetched)
+            try await refreshConfirmed()
 
             print(
                 "☁️ Map review requests synced:",
@@ -43,32 +42,35 @@ final class MapReviewRequestStore:
         }
     }
 
+    func refreshConfirmed() async throws {
+        includeFetched(try await cloud.fetchRequests())
+    }
+
     private func includeFetched(_ fetched: [MapReviewRequest]) {
-        for request in fetched {
-            confirmedRequests.removeValue(forKey: request.id)
+        requests = Dictionary((requests + fetched).map { ($0.id, $0) },
+                              uniquingKeysWith: { _, new in new }).values.sorted {
+            $0.requestedAt < $1.requestedAt
         }
-        let fetchedIDs = Set(fetched.map(\.id))
-        requests = (fetched + confirmedRequests.values.filter {
-            !fetchedIDs.contains($0.id)
-        }).sorted { $0.requestedAt < $1.requestedAt }
     }
 
     private enum RequestError: LocalizedError {
-        case alreadySending
+        case alreadySending, requestChanged, notDone
 
         var errorDescription: String? {
-            "A map check request is already being sent. Please wait."
+            switch self {
+            case .alreadySending: return "A map check request is already being sent. Please wait."
+            case .requestChanged: return "The map check changed on another device. Refresh and try again."
+            case .notDone: return "The current supervisor check must be Done before requesting another."
+            }
         }
     }
 
-    // Shared driver/admin path. Keep historical request IDs intact, but use a
-    // stable, namespaced ID for new requests to prevent duplicate creations
-    // when two current-build devices request the same assignment together.
-    private func stableRequestID(for assignmentID: UUID) -> UUID {
-        let digest = SHA256.hash(data: Data(
-            ("VDOT.MapReviewRequest." + assignmentID.uuidString).utf8
-        ))
-        let bytes = Array(digest.prefix(16))
+    // Keep the initial request ID compatible with Build 60. Each subsequent
+    // round has a deterministic ID derived from the preceding request.
+    private func stableRequestID(for assignmentID: UUID, after previousID: UUID?) -> UUID {
+        let key = "VDOT.MapReviewRequest." + assignmentID.uuidString +
+            (previousID.map { ".After." + $0.uuidString } ?? "")
+        let bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
         return UUID(uuid: (
             bytes[0], bytes[1], bytes[2], bytes[3],
             bytes[4], bytes[5], bytes[6], bytes[7],
@@ -77,40 +79,56 @@ final class MapReviewRequestStore:
         ))
     }
 
-    func requestReviewConfirmed(assignment: DriverMapAssignment) async throws {
+    func requestReviewConfirmed(
+        assignment: DriverMapAssignment, after previousID: UUID? = nil
+    ) async throws {
         guard requestingAssignmentIDs.insert(assignment.id).inserted else {
             throw RequestError.alreadySending
         }
         defer { requestingAssignmentIDs.remove(assignment.id) }
 
-        // Do not create a replacement for a request from an older build.
-        let fetched = try await cloud.fetchRequests()
-        includeFetched(fetched)
-        if hasRequestedReview(assignmentID: assignment.id) { return }
+        try await refreshConfirmed()
+        let latest = request(for: assignment.id)
+        let newID = stableRequestID(for: assignment.id, after: previousID)
+
+        if let previousID {
+            if latest?.id == newID { return }
+            guard let latest, latest.id == previousID,
+                  latest.driverID == assignment.driverID,
+                  latest.mapNumber == assignment.mapNumber else {
+                throw RequestError.requestChanged
+            }
+            let inspections = try await CloudMapReviewInspectionService.shared.fetchInspections()
+            guard inspections.filter({ $0.requestID == previousID && $0.assignmentID == assignment.id })
+                .max(by: { $0.checkedAt < $1.checkedAt })?.progress == .done else {
+                throw RequestError.notDone
+            }
+        } else if latest != nil {
+            // A driver or admin already sent the initial request.
+            return
+        }
 
         let request = MapReviewRequest(
-            id: stableRequestID(for: assignment.id),
+            id: newID,
             assignmentID: assignment.id,
             driverID: assignment.driverID,
-            mapNumber: assignment.mapNumber
+            mapNumber: assignment.mapNumber,
+            requestedAt: max(Date(), latest?.requestedAt.addingTimeInterval(1) ?? .distantPast)
         )
 
         do {
             try await cloud.saveRequest(request)
         } catch {
-            // A concurrent sender may have won the create. Only report
-            // success if an existing request can be confirmed from CloudKit.
+            // A concurrent sender may have won the create. Confirm this exact
+            // round rather than accidentally accepting the prior Done round.
             if let refreshed = try? await cloud.fetchRequests() {
                 includeFetched(refreshed)
-                if hasRequestedReview(assignmentID: assignment.id) { return }
+                if requests.contains(where: { $0.id == newID && $0.assignmentID == assignment.id }) { return }
             }
             throw error
         }
 
-        confirmedRequests[request.id] = request
-        if !requests.contains(where: { $0.id == request.id }) {
-            requests.append(request)
-        }
+        includeFetched([request])
     }
 
     func requestReview(assignment: DriverMapAssignment) async {
@@ -125,10 +143,7 @@ final class MapReviewRequestStore:
         for assignmentID: UUID
     ) -> MapReviewRequest? {
 
-        requests.first {
-            $0.assignmentID ==
-                assignmentID
-        }
+        MapReviewRequest.latestByAssignment(requests)[assignmentID]
     }
 
     func hasRequestedReview(
