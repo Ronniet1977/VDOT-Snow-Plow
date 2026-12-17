@@ -27,6 +27,16 @@ struct AdminStatusBoardView: View {
         var id: String {
             rawValue
         }
+
+        var displayName: String {
+            switch self {
+            case .all: return "All"
+            case .plowOnly: return "Plow Only"
+            case .littleTrucks: return "Little Trucks"
+            case .bigTrucks: return "Big Trucks"
+            case .equipment: return "Equipment"
+            }
+        }
     }
     
     @ObservedObject var driverStore:
@@ -302,15 +312,69 @@ struct AdminStatusBoardView: View {
             if mapAssignmentStore.refreshFailed {
                 Section { MapSyncWarning(store: mapAssignmentStore) }
             }
-            if canManageTimes {
-                Section {
-                    if statusStore.isBusy { ProgressView("Synchronizing shared clocks…") }
+            Section("Current Storm") {
+                if let storm = stormStore.activeStorm {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "snowflake")
+                            .font(.title2)
+                            .foregroundStyle(.blue)
+                            .frame(width: 40, height: 40)
+                            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(storm.name).font(.headline)
+                            Text("Started \(storm.start.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if let end = storm.end {
+                                Text("Ended \(end.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if canManageTimes {
+                        Button(role: .destructive) {
+                            showingEndStormConfirmation = true
+                        } label: {
+                            Label("End Storm", systemImage: "stop.circle")
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!clocksAvailable || statusStore.isBusy)
+                    }
+                } else {
+                    Text("No active storm").foregroundStyle(.secondary)
+                    if canManageTimes {
+                        Button("Start New Storm") { showingNewStorm = true }
+                    }
+                }
+                if canManageTimes {
+                    HStack(spacing: 10) {
+                        if statusStore.isBusy {
+                            ProgressView()
+                            Text("Syncing clocks…")
+                        } else if statusStore.errorMessage != nil {
+                            Label("Clock sync needs attention", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        } else if let last = statusStore.lastSync {
+                            Label("Updated \(last.formatted(date: .omitted, time: .standard))", systemImage: "checkmark.icloud")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Label("Waiting for shared clocks", systemImage: "icloud")
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            Task { await refreshClocks() }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(statusStore.isBusy)
+                        .accessibilityLabel("Refresh Shared Clocks")
+                    }
+                    .font(.subheadline)
                     if let message = statusStore.errorMessage {
-                        Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    } else if let last = statusStore.lastSync {
-                        Text("Shared clocks · updated \(last.formatted(date: .omitted, time: .standard))").font(.caption)
-                    } else {
-                        Text("Waiting for shared clock data.").foregroundStyle(.secondary)
+                        Text(message).font(.caption).foregroundStyle(.orange)
                     }
                     if let id = stormStore.activeStormID, statusStore.isReady && !statusStore.knownStormIDs.contains(id) {
                         Label("New storm not yet confirmed. Refresh shared clocks.", systemImage: "icloud.and.arrow.down").foregroundStyle(.orange)
@@ -318,68 +382,10 @@ struct AdminStatusBoardView: View {
                     if let id = stormStore.activeStormID, statusStore.sealedStormIDs.contains(id) {
                         Label("Clocks closed. Finish ending the storm.", systemImage: "lock").foregroundStyle(.orange)
                     }
-                    Button("Refresh Shared Clocks") { Task { await refreshClocks() } }
-                        .disabled(statusStore.isBusy)
                 }
             }
-            Section("Current Storm") {
-                
-                if let storm =
-                    stormStore.activeStorm {
-                    
-                    VStack(
-                        alignment: .leading,
-                        spacing: 6
-                    ) {
-                        
-                        Text(
-                            storm.name
-                        )
-                        .font(.headline)
-                        
-                        Text(
-                            "Started \(storm.start.formatted(date: .abbreviated, time: .shortened))"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        
-                        if let end =
-                            storm.end {
-                            
-                            Text(
-                                "Ended \(end.formatted(date: .abbreviated, time: .shortened))"
-                            )
-                            .font(.caption)
-                        }
-                    }
-                    
-                    if canManageTimes {
 
-                        Button(
-                            "End Storm",
-                            role: .destructive
-                        ) {
-
-                            showingEndStormConfirmation =
-                                true
-                        }
-                        .disabled(!clocksAvailable || statusStore.isBusy)
-                    }
-                    
-                } else {
-                    
-                    Text(
-                        "No active storm"
-                    )
-                    .foregroundStyle(.secondary)
-                    
-                    if canManageTimes {
-                        Button("Start New Storm") { showingNewStorm = true }
-                    }
-                }
-            }
-            
-            Section {
+            Section("Drivers") {
                 
                 HStack {
                     
@@ -413,78 +419,34 @@ struct AdminStatusBoardView: View {
                     }
                 }
                 
-            } header: {
-                
-                Text("Drivers")
-            }
-            
-            if supervisorCategory == nil {
-
-                Picker(
-                    "Crew Group",
-                    selection: $crewGroupFilter
-                ) {
-
-                    ForEach(
-                        CrewGroupFilter.allCases
-                    ) { group in
-
-                        Text(group.rawValue)
-                            .tag(group)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if crewGroupFilter != .all && canManageTimes {
-
-                    HStack {
-
-                        Button("PUSH") {
-                            setFilteredGroupStatus(
-                                .push
-                            )
+                if supervisorCategory == nil || clocksAvailable {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            crewFilterMenu
+                            clockFilterMenu
                         }
-
-                        Button("STANDBY") {
-                            setFilteredGroupStatus(
-                                .standby
-                            )
-                        }
-
-                        Button("BROKE") {
-                            setFilteredGroupStatus(
-                                .broke
-                            )
-                        }
-
-                        Button("OFF DUTY") {
-                            setFilteredGroupOffDuty()
+                        VStack(alignment: .leading, spacing: 8) {
+                            crewFilterMenu
+                            clockFilterMenu
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(
-                        filteredActiveDrivers.isEmpty || !canChangeClocks
-                    )
+                    Text("\(filteredActiveDrivers.count) of \(activeDrivers.count) drivers")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if supervisorCategory == nil && crewGroupFilter != .all && canManageTimes {
+                        Text("Set status for \(filteredActiveDrivers.count) matching drivers")
+                            .font(.subheadline.weight(.semibold))
+                        BoardClockActions(
+                            selectedStatus: nil,
+                            highlightsSelection: false,
+                            enabled: !filteredActiveDrivers.isEmpty && canChangeClocks
+                        ) { status in
+                            if let status { setFilteredGroupStatus(status) }
+                            else { setFilteredGroupOffDuty() }
+                        }
+                    }
                 }
             }
-            
-            if clocksAvailable {
-            Picker(
-                "Status",
-                selection: $statusFilter
-            ) {
-                
-                ForEach(
-                    StatusFilter.allCases
-                ) { filter in
-                    
-                    Text(filter.rawValue)
-                        .tag(filter)
-                }
-            }
-            .pickerStyle(.segmented)
-            }
-            
+
             if activeDrivers.isEmpty {
                 
                 ContentUnavailableView(
@@ -497,200 +459,185 @@ struct AdminStatusBoardView: View {
                         )
                 )
                 
+            } else if filteredActiveDrivers.isEmpty {
+                ContentUnavailableView("No Matching Drivers", systemImage: "magnifyingglass", description: Text("Try a different search or filter."))
             } else {
-                
-                ForEach(
-                    filteredActiveDrivers
-                ) { driver in
-                    
-                    DriverStatusCard(
-                        driver:
-                            driver,
+                ForEach(filteredActiveDrivers) { driver in
+                    Section {
+                        DriverStatusCard(
+                            driver:
+                                driver,
 
-                        canEdit:
-                            canEdit,
-                        showClock: clocksAvailable,
-                        canChangeClock: canChangeClocks,
+                            canEdit:
+                                canEdit,
+                            showClock: clocksAvailable,
+                            canChangeClock: canChangeClocks,
 
-                        activeBlock:
-                            statusStore
-                                .activeBlock(
-                                    for:
-                                        driver.id,
-                                    stormID: stormStore.activeStormID
-                                ),
-                        totals:
-                            stormStore.activeStormID.map {
-                                
-                                statusStore.totals(
-                                    for: driver.id,
-                                    stormID: $0
-                                )
-                                
-                            } ?? (
-                                push: 0,
-                                standby: 0,
-                                broke: 0
-                            ),
-                        now:
-                            now,
-                        
-                        hasActiveStorm:
-                            stormStore.activeStormID != nil,
-                        
-                        
-                        mapAssignments:
-                            stormStore.activeStormID.map { stormID in
-                                
-                                mapAssignmentStore.currentAssignments(
-                                    driverID: driver.id,
-                                    stormID: stormID
-                                )
-                            } ?? [],
-                        
-                        onAssignMap: {
-                            
-                            assigningDriver =
-                            driver
-                        },
-                        
-                        mapAcknowledgements:
-                            Dictionary(
-                                acknowledgementStore
-                                    .acknowledgements
-                                    .map {
-                                        (
-                                            $0.assignmentID,
-                                            $0
-                                        )
-                                    },
-                                uniquingKeysWith: {
-                                    _,
-                                    newer in
-
-                                    newer
-                                }
-                            ),
-                        
-                        
-                        onFinishMap: { assignment in
-                            
-                            guard !finishingMapIDs.contains(assignment.id) else {
-                                return
-                            }
-                            
-                            // Extra safety: Supervisor must have marked Done.
-                            guard inspectionStore.inspections
-                                .filter({ $0.assignmentID == assignment.id })
-                                .max(by: { $0.checkedAt < $1.checkedAt })?.progress == .done else {
-                                finishMapError =
-                                "Supervisor must mark Map \(assignment.mapNumber) Done before finishing."
-                                return
-                            }
-                            
-                            finishingMapIDs.insert(assignment.id)
-                            
-                            Task {
-                                defer {
-                                    finishingMapIDs.remove(assignment.id)
-                                }
-                                
-                                do {
-                                    try await completionStore.finish(
-                                        assignment,
-                                        completedBy: currentUser?.name ?? "Admin"
-                                    )
-                                    
-                                    print(
-                                        "✅ Map completion recorded:",
-                                        assignment.mapNumber
-                                    )
-                                    
-                                } catch {
-                                    finishMapError =
-                                    "Map \(assignment.mapNumber): \(error.localizedDescription)"
-                                    
-                                    print(
-                                        "❌ Map completion failed:",
-                                        error
-                                    )
-                                }
-                            }
-                        },
-
-                        onMessageSupervisor: { assignment in
-
-                            let contacts =
-                                supervisorStore
-                                    .supervisors(
+                            activeBlock:
+                                statusStore
+                                    .activeBlock(
                                         for:
-                                            driver.category
+                                            driver.id,
+                                        stormID: stormStore.activeStormID
+                                    ),
+                            totals:
+                                stormStore.activeStormID.map {
+
+                                    statusStore.totals(
+                                        for: driver.id,
+                                        stormID: $0
                                     )
 
-                            let recipients =
-                                contacts
-                                    .map {
-                                        $0.phoneNumber
-                                    }
-                                    .filter {
-                                        $0.isEmpty == false
-                                    }
+                                } ?? (
+                                    push: 0,
+                                    standby: 0,
+                                    broke: 0
+                                ),
+                            now:
+                                now,
 
-                            mapCheckMessage =
-                                MapCheckMessage(
-                                    mapNumber:
-                                        assignment.mapNumber,
-                                    recipients:
-                                        recipients
-                                )
-                        },
-                        
-                        onOpenMap: { mapNumber in
+                            hasActiveStorm:
+                                stormStore.activeStormID != nil,
 
-                            guard let stormID =
-                                stormStore.activeStormID
-                            else {
-                                return
-                            }
 
-                            openingMap =
-                                MapNumberSelection(
-                                    number: mapNumber,
-                                    stormID: stormID
-                                )
-                        },
-                        
-                        onPush: { changeClocks([driver.id], to: .push) },
-                        onStandby: { changeClocks([driver.id], to: .standby) },
-                        onBroke: { changeClocks([driver.id], to: .broke) },
-                        onOffDuty: { changeClocks([driver.id], to: nil) },
-                        inspections:
-                            inspectionStore.inspections
-                    )
-                    
-                    if clocksAvailable {
+                            mapAssignments:
+                                stormStore.activeStormID.map { stormID in
 
-                        Button {
+                                    mapAssignmentStore.currentAssignments(
+                                        driverID: driver.id,
+                                        stormID: stormID
+                                    )
+                                } ?? [],
 
-                            historyDriver =
+                            onAssignMap: {
+
+                                assigningDriver =
                                 driver
+                            },
 
-                        } label: {
+                            mapAcknowledgements:
+                                Dictionary(
+                                    acknowledgementStore
+                                        .acknowledgements
+                                        .map {
+                                            (
+                                                $0.assignmentID,
+                                                $0
+                                            )
+                                        },
+                                    uniquingKeysWith: {
+                                        _,
+                                        newer in
 
-                            Label(
-                                "View / Edit Time History",
-                                systemImage:
-                                    "clock.arrow.circlepath"
-                            )
-                        }
-                        .buttonStyle(.bordered)
+                                        newer
+                                    }
+                                ),
+
+
+                            onFinishMap: { assignment in
+
+                                guard !finishingMapIDs.contains(assignment.id) else {
+                                    return
+                                }
+
+                                // Extra safety: Supervisor must have marked Done.
+                                guard inspectionStore.inspections
+                                    .filter({ $0.assignmentID == assignment.id })
+                                    .max(by: { $0.checkedAt < $1.checkedAt })?.progress == .done else {
+                                    finishMapError =
+                                    "Supervisor must mark Map \(assignment.mapNumber) Done before finishing."
+                                    return
+                                }
+
+                                finishingMapIDs.insert(assignment.id)
+
+                                Task {
+                                    defer {
+                                        finishingMapIDs.remove(assignment.id)
+                                    }
+
+                                    do {
+                                        try await completionStore.finish(
+                                            assignment,
+                                            completedBy: currentUser?.name ?? "Admin"
+                                        )
+
+                                        print(
+                                            "✅ Map completion recorded:",
+                                            assignment.mapNumber
+                                        )
+
+                                    } catch {
+                                        finishMapError =
+                                        "Map \(assignment.mapNumber): \(error.localizedDescription)"
+
+                                        print(
+                                            "❌ Map completion failed:",
+                                            error
+                                        )
+                                    }
+                                }
+                            },
+
+                            onMessageSupervisor: { assignment in
+
+                                let contacts =
+                                    supervisorStore
+                                        .supervisors(
+                                            for:
+                                                driver.category
+                                        )
+
+                                let recipients =
+                                    contacts
+                                        .map {
+                                            $0.phoneNumber
+                                        }
+                                        .filter {
+                                            $0.isEmpty == false
+                                        }
+
+                                mapCheckMessage =
+                                    MapCheckMessage(
+                                        mapNumber:
+                                            assignment.mapNumber,
+                                        recipients:
+                                            recipients
+                                    )
+                            },
+
+                            onOpenMap: { mapNumber in
+
+                                guard let stormID =
+                                    stormStore.activeStormID
+                                else {
+                                    return
+                                }
+
+                                openingMap =
+                                    MapNumberSelection(
+                                        number: mapNumber,
+                                        stormID: stormID
+                                    )
+                            },
+
+                            onPush: { changeClocks([driver.id], to: .push) },
+                            onStandby: { changeClocks([driver.id], to: .standby) },
+                            onBroke: { changeClocks([driver.id], to: .broke) },
+                            onOffDuty: { changeClocks([driver.id], to: nil) },
+                            onHistory: { historyDriver = driver },
+                            inspections:
+                                inspectionStore.inspections
+                        )
+
                     }
                 }
             }
-            
+
             if clocksAvailable && activeDrivers.isEmpty == false {
                 
-                Section("Crew Totals") {
+                Section {
+                    DisclosureGroup("Crew Totals") {
                     
                     LabeledContent("Active Drivers") {
                         
@@ -726,6 +673,7 @@ struct AdminStatusBoardView: View {
                             "\(crewTotalHours, specifier: "%.2f") hrs"
                         )
                         .fontWeight(.bold)
+                    }
                     }
                 }
             }
@@ -1083,6 +1031,42 @@ struct AdminStatusBoardView: View {
         }
     }
     
+    @ViewBuilder private var crewFilterMenu: some View {
+        if supervisorCategory == nil {
+            Menu {
+                Picker("Crew group", selection: $crewGroupFilter) {
+                    ForEach(CrewGroupFilter.allCases) { group in
+                        Text(group.displayName).tag(group)
+                    }
+                }
+            } label: {
+                Label("Group: \(crewGroupFilter.displayName)", systemImage: "person.2")
+                    .font(.subheadline)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder private var clockFilterMenu: some View {
+        if clocksAvailable {
+            Menu {
+                Picker("Clock status", selection: $statusFilter) {
+                    ForEach(StatusFilter.allCases) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+            } label: {
+                Label("Status: \(statusFilter.rawValue)", systemImage: "line.3.horizontal.decrease")
+                    .font(.subheadline)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
     private func refreshClocks() async {
         guard canManageTimes, !statusStore.isBusy else { return }
         await statusStore.syncFromCloud(admin: currentUser)
@@ -1269,6 +1253,7 @@ private struct DriverStatusCard: View {
     
     let onOffDuty:
     () -> Void
+    let onHistory: () -> Void
     
     let inspections:
         [MapReviewInspection]
@@ -1305,95 +1290,71 @@ private struct DriverStatusCard: View {
         }
     }
     
+    private var statusColor: Color {
+        switch activeBlock?.status {
+        case .some(.push): return .green
+        case .some(.standby): return .orange
+        case .some(.broke): return .red
+        case .none: return .gray
+        }
+    }
+
     var body: some View {
-        
-        VStack(
-            alignment: .leading,
-            spacing: 12
-        ) {
-            
-            HStack {
-                
-                VStack(
-                    alignment: .leading
-                ) {
-                    
-                    Text(driver.name)
-                        .font(.headline)
-                    
-                    Text(
-                        driver.truckNumber.isEmpty
-                        ? "No Truck"
-                        : "Truck \(driver.truckNumber)"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    driverIdentity
+                    Spacer(minLength: 8)
+                    if showClock { statusBadge }
                 }
-                
-                Spacer()
-                
-                if showClock {
-                if let activeBlock {
-                    
-                    VStack(
-                        alignment: .trailing
-                    ) {
-                        
-                        Text(
-                            activeBlock.status.rawValue
-                        )
-                        .font(.headline)
-                        
-                        Text(
-                            "\(elapsedHours, specifier: "%.2f") hrs"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(driver.name).font(.headline)
+                        Text(driver.truckNumber.isEmpty ? "No Truck" : "Truck \(driver.truckNumber)")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    
-                } else {
-                    
-                    Text("OFF DUTY")
-                        .foregroundStyle(.secondary)
-                }
+                    if showClock { statusBadge }
                 }
             }
-            
-            if hasActiveStorm {
-                
-                VStack(
-                    alignment: .leading,
-                    spacing: 8
-                ) {
-                    
-                    HStack {
-                        
-                        if mapAssignments.isEmpty == false {
-                            
-                            Text("Assigned Maps")
-                                .font(.caption.bold())
+            if showClock {
+                BoardClockActions(
+                    selectedStatus: activeBlock?.status,
+                    highlightsSelection: true,
+                    enabled: canChangeClock
+                ) { status in
+                    switch status {
+                    case .some(.push): onPush()
+                    case .some(.standby): onStandby()
+                    case .some(.broke): onBroke()
+                    case .none: onOffDuty()
+                    }
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        hourCell("Push", totals.push)
+                        hourCell("Standby", totals.standby)
+                        hourCell("Broke", totals.broke)
+                        hourCell("Total", totalHours, emphasized: true)
+                    }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 12) {
+                            hourCell("Push", totals.push)
+                            hourCell("Standby", totals.standby)
                         }
-                        
-                        Spacer()
-                        
-                        if canEdit {
-
-                            Button {
-
-                                onAssignMap()
-
-                            } label: {
-
-                                Label(
-                                    "Assign Map",
-                                    systemImage:
-                                        "map.fill"
-                                )
-                            }
-                            .buttonStyle(.bordered)
+                        HStack(spacing: 12) {
+                            hourCell("Broke", totals.broke)
+                            hourCell("Total", totalHours, emphasized: true)
                         }
                     }
-                    
+                }
+                .padding(10)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+            if hasActiveStorm && !mapAssignments.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Assigned Maps").font(.caption.bold())
+
                     ForEach(
                         mapAssignments
                     ) { assignment in
@@ -1513,108 +1474,19 @@ private struct DriverStatusCard: View {
                     }
                 }
             }
-            if showClock {
-                
-                HStack {
-                    
-                    if activeBlock?.status == .push {
-                        
-                        Button("PUSH") {
-                            onPush()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(
-                            hasActiveStorm == false
-                        )
-                        
-                    } else {
-                        
-                        Button("PUSH") {
-                            onPush()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(
-                            hasActiveStorm == false
-                        )
+            if showClock || (hasActiveStorm && canEdit) {
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        historyAction
+                        Spacer(minLength: 0)
+                        assignAction
                     }
-                    
-                    if activeBlock?.status == .standby {
-                        
-                        Button("STANDBY") {
-                            onStandby()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(
-                            hasActiveStorm == false
-                        )
-                        
-                    } else {
-                        
-                        Button("STANDBY") {
-                            onStandby()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(
-                            hasActiveStorm == false
-                        )
-                    }
-                    
-                    if activeBlock?.status == .broke {
-                        
-                        Button("BROKE") {
-                            onBroke()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(
-                            hasActiveStorm == false
-                        )
-                        
-                    } else {
-                        
-                        Button("BROKE") {
-                            onBroke()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(
-                            hasActiveStorm == false
-                        )
-                    }
-                    
-                    if activeBlock == nil {
-                        
-                        Button("OFF DUTY") {
-                            onOffDuty()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        
-                    } else {
-                        
-                        Button("OFF DUTY") {
-                            onOffDuty()
-                        }
-                        .buttonStyle(.bordered)
+                    VStack(alignment: .leading, spacing: 8) {
+                        historyAction
+                        assignAction
                     }
                 }
-                .disabled(!canChangeClock)
-            }
-            
-            if showClock {
-            VStack(
-                alignment: .leading,
-                spacing: 4
-            ) {
-                
-                Text(
-                    "Push \(totals.push, specifier: "%.2f") • Standby \(totals.standby, specifier: "%.2f") • Broke \(totals.broke, specifier: "%.2f")"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                
-                Text(
-                    "Total \(totalHours, specifier: "%.2f") hrs"
-                )
-                .font(.caption.bold())
-            }
             }
         }
         .padding(
@@ -1645,6 +1517,71 @@ private struct DriverStatusCard: View {
         )
     }
     
+    @ViewBuilder private var historyAction: some View {
+        if showClock {
+            Button(action: onHistory) {
+                Label("Time History", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("View or edit time history for \(driver.name)")
+        }
+    }
+
+    @ViewBuilder private var assignAction: some View {
+        if hasActiveStorm && canEdit {
+            Button(action: onAssignMap) {
+                Label("Assign Map", systemImage: "map.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private var driverIdentity: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(driver.name).font(.headline)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(driver.truckNumber.isEmpty ? "No Truck" : "Truck \(driver.truckNumber)")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private var statusBadge: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 5) {
+                Circle().fill(statusColor).frame(width: 8, height: 8)
+                Text(activeBlock?.status.rawValue ?? "OFF DUTY")
+                    .font(.caption.weight(.bold))
+                    .fixedSize()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(statusColor.opacity(0.16), in: Capsule())
+            if activeBlock != nil {
+                Text("\(elapsedHours, specifier: "%.2f") hrs running")
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func hourCell(_ label: String, _ hours: Double, emphasized: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text("\(hours, specifier: "%.2f") h")
+                .font(.subheadline.weight(emphasized ? .bold : .medium))
+                .monospacedDigit()
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
     private func latestInspection(
         for assignment:
             DriverMapAssignment
@@ -1663,3 +1600,76 @@ private struct DriverStatusCard: View {
     }
 }
 
+
+
+// Large, adaptive touch targets keep status labels intact on compact iPhones.
+// The same callbacks and authorization/disabled states are used for individual
+// and filtered-group clock actions.
+private struct BoardClockActions: View {
+    let selectedStatus: BlockType?
+    let highlightsSelection: Bool
+    let enabled: Bool
+    let onSelect: (BlockType?) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                push
+                standby
+                broke
+                offDuty
+            }
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    push
+                    standby
+                }
+                HStack(spacing: 8) {
+                    broke
+                    offDuty
+                }
+            }
+            VStack(spacing: 8) {
+                push
+                standby
+                broke
+                offDuty
+            }
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.48)
+    }
+
+    private var push: some View { action("Push", status: .push, color: .green) }
+    private var standby: some View { action("Standby", status: .standby, color: .orange) }
+    private var broke: some View { action("Broke", status: .broke, color: .red) }
+    private var offDuty: some View { action("Off Duty", status: nil, color: .gray) }
+
+    private func action(_ label: String, status: BlockType?, color: Color) -> some View {
+        let selected = highlightsSelection && selectedStatus == status
+        return Button {
+            onSelect(status)
+        } label: {
+            HStack(spacing: 4) {
+                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(color) }
+                Text(label)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 75, maxWidth: .infinity, minHeight: 44)
+            .background(
+                selected ? color.opacity(0.20) : Color.secondary.opacity(0.10),
+                in: RoundedRectangle(cornerRadius: 10)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(selected ? color : Color.clear, lineWidth: 1.5)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
