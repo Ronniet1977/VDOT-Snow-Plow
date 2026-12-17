@@ -444,6 +444,11 @@ struct AdminTimeHomeView: View {
                                     } label: {
                                         tile("Map Progress", "See which maps are open or done", "map.fill", .green)
                                     }
+                                    NavigationLink {
+                                        TimekeeperSummaryView(driverStore: driverStore)
+                                    } label: {
+                                        tile("Timekeeper Summary", "Individual daily and storm timesheets", "list.clipboard", .teal)
+                                    }
                                 }
                                 if account.role == .supervisor || account.isAlsoSupervisor {
                                     NavigationLink {
