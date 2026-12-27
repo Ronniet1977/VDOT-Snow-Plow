@@ -29,4 +29,9 @@ struct MapReviewInspection:
     var progress: MapReviewProgress
 
     var checkedAt = Date()
+
+    // Supervisor inspection notes
+    var notes: String? = nil
+    var notifyDriver: Bool? = nil
+    var recipientDriverID: UUID? = nil
 }

@@ -12,6 +12,7 @@ import Combine
 final class MapReviewInspectionStore:
     ObservableObject {
 
+
     @Published var inspections:
         [MapReviewInspection] = []
 
@@ -46,11 +47,14 @@ final class MapReviewInspectionStore:
                                        uniquingKeysWith: { _, new in new }).values)
     }
 
+    @discardableResult
     func saveInspection(
         request: MapReviewRequest,
         supervisorUserID: UUID,
-        progress: MapReviewProgress
-    ) async {
+        progress: MapReviewProgress,
+        notes: String? = nil,
+        notifyDriver: Bool = false
+        ) async -> Bool {
 
         let inspection =
             MapReviewInspection(
@@ -63,7 +67,13 @@ final class MapReviewInspectionStore:
                 mapNumber:
                     request.mapNumber,
                 progress:
-                    progress
+                    progress,
+                notes:
+                    notes,
+                notifyDriver:
+                    notifyDriver,
+                recipientDriverID:
+                    notifyDriver ? request.driverID : nil
             )
 
         do {
@@ -83,12 +93,15 @@ final class MapReviewInspectionStore:
                 progress.rawValue
             )
 
+            return true
+
         } catch {
 
             print(
                 "❌ Supervisor inspection save failed:",
                 error
             )
+            return false
         }
     }
 

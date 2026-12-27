@@ -19,6 +19,10 @@ struct SupervisorMapReviewView: View {
 
     @ObservedObject var driverStore: CrewDriverStore
     @State private var openingMap: DriverMapAssignment?
+    @State private var inspectionNotes: [UUID: String] = [:]
+    @State private var notifyDriver: [UUID: Bool] = [:]
+    @State private var savingRequests: Set<UUID> = []
+    @State private var showSaveError = false
     let supervisorUser: AppUser
     @ObservedObject var userStore: AppUserStore
     @ObservedObject var roleAssignmentStore: UserRoleAssignmentStore
@@ -130,102 +134,79 @@ struct SupervisorMapReviewView: View {
                                 )
                             }
 
+                        VStack(alignment: .leading, spacing: 8) {
+
+                            Text("Supervisor Notes")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+
+                            TextField(
+                                "Enter inspection notes (optional)",
+                                text: Binding(
+                                    get: {
+                                        inspectionNotes[request.id] ?? ""
+                                    },
+                                    set: {
+                                        inspectionNotes[request.id] = $0
+                                    }
+                                ),
+                                axis: .vertical
+                            )
+                            .lineLimit(3...6)
+                            .textFieldStyle(.roundedBorder)
+
+                            Toggle(
+                                "Notify Assigned Driver",
+                                isOn: Binding(
+                                    get: {
+                                        notifyDriver[request.id] ?? false
+                                    },
+                                    set: {
+                                        notifyDriver[request.id] = $0
+                                    }
+                                )
+                            )
+
+                            Label(
+                                "Admin receives all notes. Operational instructions only — no confidential information.",
+                                systemImage: "info.circle"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                        .disabled(
+                            savingRequests.contains(request.id) ||
+                            !canSelect(.done, for: request)
+                        )
+
                         HStack(spacing: 8) {
-                            Button("1/4") {
 
-                                Task {
+                            ForEach(MapReviewProgress.allCases, id: \.self) { progress in
 
-                                    await inspectionStore
-                                        .saveInspection(
-                                            request:
-                                                request,
-                                            supervisorUserID:
-                                                supervisorUser.id,
-                                            progress:
-                                                .quarter
+                                Button(progress.rawValue) {
+                                    Task {
+                                        await submitInspection(
+                                            progress,
+                                            for: request
                                         )
+                                    }
                                 }
+                                .disabled(
+                                    !canSelect(progress, for: request)
+                                )
                             }
-                            .disabled(
-                                canSelect(
-                                    .quarter,
-                                    for:
-                                        request
-                                ) == false
-                            )
 
-                            Button("1/2") {
-
-                                Task {
-
-                                    await inspectionStore
-                                        .saveInspection(
-                                            request:
-                                                request,
-                                            supervisorUserID:
-                                                supervisorUser.id,
-                                            progress:
-                                                .half
-                                        )
-                                }
-                            }
-                            .disabled(
-                                canSelect(
-                                    .half,
-                                    for:
-                                        request
-                                ) == false
-                            )
-
-                            Button("3/4") {
-
-                                Task {
-
-                                    await inspectionStore
-                                        .saveInspection(
-                                            request:
-                                                request,
-                                            supervisorUserID:
-                                                supervisorUser.id,
-                                            progress:
-                                                .threeQuarter
-                                        )
-                                }
-                            }
-                            .disabled(
-                                canSelect(
-                                    .threeQuarter,
-                                    for:
-                                        request
-                                ) == false
-                            )
-
-                            Button("Done") {
-
-                                Task {
-
-                                    await inspectionStore
-                                        .saveInspection(
-                                            request:
-                                                request,
-                                            supervisorUserID:
-                                                supervisorUser.id,
-                                            progress:
-                                                .done
-                                        )
-                                }
+                            if savingRequests.contains(request.id) {
+                                ProgressView()
+                                    .controlSize(.small)
                             }
                         }
                         .disabled(
-                            canSelect(
-                                .done,
-                                for:
-                                    request
-                            ) == false
+                            savingRequests.contains(request.id) ||
+                            !canSelect(.done, for: request)
                         )
-                        .buttonStyle(
-                            .bordered
-                        )
+                        .buttonStyle(.bordered)
                     }
                     .padding(
                         .vertical,
@@ -242,6 +223,14 @@ struct SupervisorMapReviewView: View {
             await NotificationManager.shared.subscribeForMapAssignmentUpdates()
         }
         .refreshable { await refreshChecks() }
+        .alert(
+            "Unable to Save Inspection",
+            isPresented: $showSaveError
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The inspection could not be confirmed. Please refresh and try again.")
+        }
         .sheet(item: $openingMap) { assignment in
             NavigationStack {
                 VDOTSnowMapNativeView(
@@ -279,6 +268,45 @@ struct SupervisorMapReviewView: View {
         await mapAssignmentStore.syncFromCloud()
         await reviewRequestStore.syncFromCloud()
         await inspectionStore.syncFromCloud()
+    }
+
+    @MainActor
+    private func submitInspection(
+        _ progress: MapReviewProgress,
+        for request: MapReviewRequest
+    ) async {
+
+        guard canSelect(progress, for: request),
+              !savingRequests.contains(request.id)
+        else { return }
+
+        savingRequests.insert(request.id)
+
+        defer {
+            savingRequests.remove(request.id)
+        }
+
+        let notes = (inspectionNotes[request.id] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let shouldNotifyDriver =
+            !notes.isEmpty &&
+            (notifyDriver[request.id] ?? false)
+
+        let success = await inspectionStore.saveInspection(
+            request: request,
+            supervisorUserID: supervisorUser.id,
+            progress: progress,
+            notes: notes.isEmpty ? nil : notes,
+            notifyDriver: shouldNotifyDriver
+        )
+
+        if success {
+            inspectionNotes.removeValue(forKey: request.id)
+            notifyDriver.removeValue(forKey: request.id)
+        } else {
+            showSaveError = true
+        }
     }
 
     private func progressRank(

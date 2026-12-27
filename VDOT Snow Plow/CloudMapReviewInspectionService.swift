@@ -58,9 +58,23 @@ final class CloudMapReviewInspectionService {
         record["checkedAt"] =
             inspection.checkedAt
 
-        try await database.save(
-            record
-        )
+        if let notes = inspection.notes {
+            record["notes"] = notes
+        }
+
+        if let notifyDriver = inspection.notifyDriver {
+            record["notifyDriver"] =
+                NSNumber(value: notifyDriver)
+        }
+
+        if let recipientDriverID =
+            inspection.recipientDriverID {
+
+            record["recipientDriverID"] =
+                recipientDriverID.uuidString
+        }
+
+        _ = try await database.save(record)
 
         print(
             "☁️ Map review inspection uploaded:",
@@ -165,7 +179,14 @@ final class CloudMapReviewInspectionService {
                         progress:
                             progress,
                         checkedAt:
-                            checkedAt
+                            checkedAt,
+                        notes:
+                            record["notes"] as? String,
+                        notifyDriver:
+                            (record["notifyDriver"] as? NSNumber)?.boolValue,
+                        recipientDriverID:
+                            (record["recipientDriverID"] as? String)
+                                .flatMap { UUID(uuidString: $0) }
                     )
                 )
             }

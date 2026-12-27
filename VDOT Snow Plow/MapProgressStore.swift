@@ -13,23 +13,33 @@ final class MapProgressStore: ObservableObject {
     CloudMapProgressResetService.shared
     
     private let cloud = CloudMapProgressService.shared
+    private var refreshID = UUID()
     
     // MARK: - Load CloudKit Reports
     
     
     func syncFromCloud() async {
-        
+
+        let token = UUID()
+        refreshID = token
+
         do {
+
             let fetchedReports =
-            try await cloud.fetchReports()
-            
+                try await cloud.fetchReports()
+
             let fetchedResets =
-            try await resetCloud.fetchResets()
-            
-            refreshFailed = false
+                try await resetCloud.fetchResets()
+
+            guard token == refreshID,
+                  !Task.isCancelled else {
+                return
+            }
+
             reports = fetchedReports
             resets = fetchedResets
-            
+            refreshFailed = false
+
             print(
                 "☁️ Map progress loaded:",
                 reports.count,
@@ -37,9 +47,16 @@ final class MapProgressStore: ObservableObject {
                 resets.count,
                 "resets"
             )
-            
+
         } catch {
+
+            guard token == refreshID,
+                  !Task.isCancelled else {
+                return
+            }
+
             refreshFailed = true
+
             print(
                 "❌ Map progress sync failed:",
                 error

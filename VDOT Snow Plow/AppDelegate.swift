@@ -137,6 +137,32 @@ final class AppDelegate:
                     nil
             )
             
+        case "MAP_REVIEW_NOTE_ACKNOWLEDGED":
+
+            print(
+                "📩 Supervisor note acknowledgement received"
+            )
+
+            NotificationCenter.default.post(
+                name:
+                    .mapReviewNoteAcknowledgementNotificationReceived,
+                object:
+                    nil
+            )
+
+        case "MAP_REVIEW_NOTE":
+
+            print(
+                "📩 Supervisor note notification received"
+            )
+
+            NotificationCenter.default.post(
+                name:
+                    .mapReviewNoteNotificationReceived,
+                object:
+                    nil
+            )
+
         case "MAP_REVIEW_INSPECTION":
 
             print(
@@ -284,6 +310,32 @@ final class AppDelegate:
                     nil
             )
             
+        case "MAP_REVIEW_NOTE_ACKNOWLEDGED":
+
+            print(
+                "📩 Supervisor note acknowledgement received"
+            )
+
+            NotificationCenter.default.post(
+                name:
+                    .mapReviewNoteAcknowledgementNotificationReceived,
+                object:
+                    nil
+            )
+
+        case "MAP_REVIEW_NOTE":
+
+            print(
+                "📩 Supervisor note notification received"
+            )
+
+            NotificationCenter.default.post(
+                name:
+                    .mapReviewNoteNotificationReceived,
+                object:
+                    nil
+            )
+
         case "MAP_REVIEW_INSPECTION":
 
             print(
@@ -457,6 +509,32 @@ final class AppDelegate:
                     nil
             )
             
+        case "MAP_REVIEW_NOTE_ACKNOWLEDGED":
+
+            print(
+                "📩 Supervisor note acknowledgement received"
+            )
+
+            NotificationCenter.default.post(
+                name:
+                    .mapReviewNoteAcknowledgementNotificationReceived,
+                object:
+                    nil
+            )
+
+        case "MAP_REVIEW_NOTE":
+
+            print(
+                "📩 Supervisor note notification received"
+            )
+
+            NotificationCenter.default.post(
+                name:
+                    .mapReviewNoteNotificationReceived,
+                object:
+                    nil
+            )
+
         case "MAP_REVIEW_INSPECTION":
 
             print(
@@ -555,6 +633,11 @@ extension Notification.Name {
             "mapReviewInspectionNotificationReceived"
         )
     
+    static let mapReviewNoteNotificationReceived =
+        Notification.Name(
+            "mapReviewNoteNotificationReceived"
+        )
+
     static let mapDrawingChangedNotificationReceived =
         Notification.Name(
             "mapDrawingChangedNotificationReceived"
@@ -568,5 +651,10 @@ extension Notification.Name {
     static let userRoleAssignmentChangedNotificationReceived =
         Notification.Name(
             "userRoleAssignmentChangedNotificationReceived"
+        )
+
+    static let mapReviewNoteAcknowledgementNotificationReceived =
+        Notification.Name(
+            "mapReviewNoteAcknowledgementNotificationReceived"
         )
 }

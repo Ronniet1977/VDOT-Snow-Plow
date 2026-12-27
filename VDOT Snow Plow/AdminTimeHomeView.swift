@@ -107,7 +107,7 @@ struct AdminTimeHomeView: View {
         }
         .task(
             id:
-                "\(appleUser?.id.uuidString ?? "none")-\(appleUser?.role.rawValue ?? "none")"
+                "\(appleUser?.id.uuidString ?? "none")-\(appleUser?.role.rawValue ?? "none")-\(appleUser?.driverID?.uuidString ?? "none")-\(appleUser?.isAlsoDriver ?? false)"
         ) {
 
             guard let appleUser else {
@@ -131,6 +131,18 @@ struct AdminTimeHomeView: View {
 
             await NotificationManager.shared
                 .requestPermission()
+
+            if appleUser.role == .driver ||
+                appleUser.isAlsoDriver {
+
+                if let driverID = appleUser.driverID {
+
+                    await NotificationManager.shared
+                        .subscribeForMapReviewNotes(
+                            driverID: driverID
+                        )
+                }
+            }
 
             if let appleUserID =
                 appleUser.appleUserID {
@@ -162,6 +174,9 @@ struct AdminTimeHomeView: View {
 
                 await NotificationManager.shared
                     .subscribeForMapReviewInspections()
+
+                await NotificationManager.shared
+                    .subscribeForMapReviewNoteAcknowledgements()
 
                 if let adminDriver {
 

@@ -524,6 +524,174 @@ final class NotificationManager {
         }
     }
     
+    func obsoleteMapReviewNoteSubscriptionIDs(
+        keeping driverID: UUID?
+    ) async throws -> [String] {
+
+        let prefix = "MapReviewNoteV1-"
+
+        let keepID = driverID.map {
+            "\(prefix)\($0.uuidString)"
+        }
+
+        let subscriptions =
+            try await database.allSubscriptions()
+
+        return subscriptions
+            .filter { subscription in
+
+                guard let query =
+                    subscription as? CKQuerySubscription
+                else {
+                    return false
+                }
+
+                return query.recordType == "MapReviewInspection" &&
+                    query.subscriptionID.hasPrefix(prefix) &&
+                    query.notificationInfo?.category == "MAP_REVIEW_NOTE" &&
+                    query.subscriptionID != keepID
+            }
+            .map { $0.subscriptionID }
+    }
+
+    func subscribeForMapReviewNotes(
+        driverID: UUID
+    ) async {
+
+        let subscriptionID =
+            "MapReviewNoteV1-\(driverID.uuidString)"
+
+        do {
+
+            _ = try await database.subscription(
+                for: subscriptionID
+            )
+
+            print(
+                "🔔 Driver note subscription already exists"
+            )
+
+            return
+
+        } catch let error as CKError
+        where error.code == .unknownItem {
+
+            // Create subscription below.
+
+        } catch {
+
+            print(
+                "❌ Driver note subscription check failed:",
+                error
+            )
+
+            return
+        }
+
+        let predicate = NSPredicate(
+            format: "recipientDriverID == %@ AND notifyDriver == %@",
+            driverID.uuidString,
+            NSNumber(value: true)
+        )
+
+        let subscription = CKQuerySubscription(
+            recordType: "MapReviewInspection",
+            predicate: predicate,
+            subscriptionID: subscriptionID,
+            options: [
+                .firesOnRecordCreation
+            ]
+        )
+
+        let info = CKSubscription.NotificationInfo()
+
+        info.alertBody =
+            "Your supervisor has left a note. Open the app to review and acknowledge it."
+
+        info.soundName = "default"
+
+        info.shouldSendContentAvailable = true
+
+        info.category = "MAP_REVIEW_NOTE"
+
+        subscription.notificationInfo = info
+
+        do {
+
+            try await database.save(subscription)
+
+            print(
+                "🔔 Driver supervisor note notifications enabled"
+            )
+
+        } catch {
+
+            print(
+                "❌ Driver note subscription failed:",
+                error
+            )
+        }
+    }
+
+    func subscribeForMapReviewNoteAcknowledgements() async {
+
+        let subscriptionID =
+            "MapReviewNoteAcknowledgementV1"
+
+        do {
+
+            _ = try await database.subscription(
+                for: subscriptionID
+            )
+
+            print("🔔 Note acknowledgement subscription already exists")
+
+            return
+
+        } catch let error as CKError
+        where error.code == .unknownItem {
+
+            // Create subscription below.
+
+        } catch {
+
+            print("❌ Note acknowledgement subscription check failed:", error)
+
+            return
+        }
+
+        let subscription = CKQuerySubscription(
+            recordType: "MapReviewNoteAcknowledgement",
+            predicate: NSPredicate(value: true),
+            subscriptionID: subscriptionID,
+            options: [.firesOnRecordCreation]
+        )
+
+        let info = CKSubscription.NotificationInfo()
+
+        info.alertBody =
+            "A driver has acknowledged a supervisor note."
+
+        info.soundName = "default"
+
+        info.shouldSendContentAvailable = true
+
+        info.category = "MAP_REVIEW_NOTE_ACKNOWLEDGED"
+
+        subscription.notificationInfo = info
+
+        do {
+
+            try await database.save(subscription)
+
+            print("🔔 Admin note acknowledgement notifications enabled")
+
+        } catch {
+
+            print("❌ Note acknowledgement subscription failed:", error)
+        }
+    }
+
     func subscribeForMapReviewInspections() async {
 
         let subscriptionID =

@@ -9,6 +9,7 @@ import SwiftUI
 import CoreLocation
 import UIKit
 import MapKit
+import Combine
 
 struct DriverHomeView: View {
 
@@ -44,6 +45,10 @@ struct DriverHomeView: View {
         MapReviewRequestStore()
     @StateObject private var inspectionStore =
     MapReviewInspectionStore()
+    @StateObject private var noteAcknowledgementStore =
+        MapReviewNoteAcknowledgementStore.shared
+
+    @State private var noteAcknowledgementError: String?
     @Environment(\.scenePhase) private var scenePhase
 
     private var driver: CrewDriver? {
@@ -99,6 +104,9 @@ struct DriverHomeView: View {
                 }
 
                 if let driver {
+
+                    supervisorNotesSection(for: driver)
+
                     currentAssignmentSection(
                         for: driver
                     )
@@ -144,6 +152,25 @@ struct DriverHomeView: View {
             }
             
             .navigationTitle("My Snow Plow")
+            .alert(
+                "Note Acknowledgement Failed",
+                isPresented: Binding(
+                    get: {
+                        noteAcknowledgementError != nil
+                    },
+                    set: {
+                        if !$0 {
+                            noteAcknowledgementError = nil
+                        }
+                    }
+                )
+            ) {
+                Button("OK") {
+                    noteAcknowledgementError = nil
+                }
+            } message: {
+                Text(noteAcknowledgementError ?? "")
+            }
             .onChange(of: mapAssignmentStore.activeAssignments) { _, _ in
                 recommendedMap = nil
             }
@@ -188,6 +215,39 @@ struct DriverHomeView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await refreshDriver(includeAssignments: false) } }
             }
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: .mapReviewNoteNotificationReceived
+                )
+                .receive(on: RunLoop.main)
+            ) { _ in
+
+                Task {
+
+                    print("🔄 Refreshing supervisor notes after push")
+
+                    for attempt in 1...4 {
+
+                        await mapAssignmentStore.syncFromCloud()
+                        await inspectionStore.syncFromCloud()
+                        await noteAcknowledgementStore.syncFromCloud()
+
+                        print(
+                            "🔎 Supervisor notes refresh attempt:",
+                            attempt
+                        )
+
+                        if attempt < 4 {
+
+                            try? await Task.sleep(
+                                for: .seconds(2)
+                            )
+                        }
+                    }
+
+                    print("✅ Supervisor notes refreshed")
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .mapAssignmentNotificationReceived)) { _ in
                 Task {
                     let before = mapAssignmentStore.activeAssignments
@@ -202,11 +262,256 @@ struct DriverHomeView: View {
     }
 
     private func refreshDriver(includeAssignments: Bool = true) async {
-        if includeAssignments { await mapAssignmentStore.syncFromCloud() }
+
+        if includeAssignments {
+            await mapAssignmentStore.syncFromCloud()
+        }
+
         await acknowledgementStore.syncFromCloud()
         await reviewRequestStore.syncFromCloud()
         await inspectionStore.syncFromCloud()
         await mapProgressStore.syncFromCloud()
+        await noteAcknowledgementStore.syncFromCloud()
+    }
+
+    private func supervisorNotesSection(
+        for driver: CrewDriver
+    ) -> some View {
+
+        let notes = supervisorNotes(for: driver)
+
+        let unreadCount = notes.filter {
+            !noteAcknowledgementStore.isAcknowledged(
+                $0,
+                driverID: driver.id
+            )
+        }.count
+
+        return Section("Communications") {
+
+            NavigationLink {
+
+                List {
+
+                    if notes.isEmpty {
+
+                        ContentUnavailableView(
+                            "No Supervisor Notes",
+                            systemImage: "note.text",
+                            description: Text(
+                                "Notes from your supervisor will appear here."
+                            )
+                        )
+
+                    } else {
+
+                        ForEach(notes) { inspection in
+
+                            VStack(alignment: .leading, spacing: 8) {
+
+                                Label(
+                                    "Map \(inspection.mapNumber)",
+                                    systemImage: "map.fill"
+                                )
+                                .font(.headline)
+
+                                Text(inspection.notes ?? "")
+                                    .font(.body)
+
+                                Text(
+                                    "Supervisor Check: \(inspection.progress.rawValue)"
+                                )
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+
+                                Text(
+                                    inspection.checkedAt.formatted(
+                                        date: .abbreviated,
+                                        time: .shortened
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                                Divider()
+
+                                if let acknowledgement =
+                                    noteAcknowledgementStore.acknowledgement(
+                                        for: inspection.id,
+                                        assignmentID: inspection.assignmentID,
+                                        driverID: driver.id
+                                    ) {
+
+                                    Label(
+                                        "Acknowledged",
+                                        systemImage: "checkmark.circle.fill"
+                                    )
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.green)
+
+                                    Text(
+                                        acknowledgement.acknowledgedAt.formatted(
+                                            date: .abbreviated,
+                                            time: .shortened
+                                        )
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+
+                                } else if !noteAcknowledgementStore.hasLoaded ||
+                                            noteAcknowledgementStore.refreshFailed {
+
+                                    Label(
+                                        "Acknowledgement status unavailable",
+                                        systemImage: "exclamationmark.triangle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+
+                                } else {
+
+                                    Button {
+
+                                        guard
+                                            user.driverID == driver.id,
+
+                                            let assignment =
+                                                mapAssignmentStore.reportAssignments.first(
+                                                    where: {
+                                                        $0.id == inspection.assignmentID &&
+                                                        $0.driverID == driver.id
+                                                    }
+                                                )
+                                        else {
+                                            noteAcknowledgementError =
+                                                "Unable to verify the assigned driver."
+                                            return
+                                        }
+
+                                        Task {
+
+                                            do {
+
+                                                try await noteAcknowledgementStore
+                                                    .acknowledge(
+                                                        inspection,
+                                                        assignment: assignment,
+                                                        driverID: driver.id
+                                                    )
+
+                                            } catch {
+
+                                                noteAcknowledgementError =
+                                                    error.localizedDescription
+                                            }
+                                        }
+
+                                    } label: {
+
+                                        if noteAcknowledgementStore.isSaving(
+                                            inspection,
+                                            driverID: driver.id
+                                        ) {
+
+                                            ProgressView()
+
+                                        } else {
+
+                                            Label(
+                                                "Acknowledge Note",
+                                                systemImage: "checkmark.circle"
+                                            )
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(
+                                        noteAcknowledgementStore.isSaving(
+                                            inspection,
+                                            driverID: driver.id
+                                        )
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 6)
+                        }
+                    }
+                }
+                .navigationTitle("Supervisor Notes")
+
+            } label: {
+
+                HStack {
+
+                    Image(systemName: "bell.badge")
+                        .foregroundStyle(.orange)
+
+                    Text("Supervisor Notes")
+
+                    Spacer()
+
+                    if noteAcknowledgementStore.refreshFailed {
+
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+
+                    } else if !noteAcknowledgementStore.hasLoaded {
+
+                        ProgressView()
+                            .controlSize(.small)
+
+                    } else if unreadCount > 0 {
+
+                        Text("\(unreadCount) Unread")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .padding(7)
+                            .background(Color.orange)
+                            .clipShape(Capsule())
+
+                    } else if !notes.isEmpty {
+
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+        }
+    }
+
+    private func supervisorNotes(
+        for driver: CrewDriver
+    ) -> [MapReviewInspection] {
+
+        guard user.driverID == driver.id else {
+            return []
+        }
+
+        let assignmentIDs = Set(
+            mapAssignmentStore.reportAssignments
+                .filter { $0.driverID == driver.id }
+                .map(\.id)
+        )
+
+        return inspectionStore.inspections
+            .filter { inspection in
+
+                assignmentIDs.contains(
+                    inspection.assignmentID
+                ) &&
+                inspection.notifyDriver == true &&
+                (
+                    inspection.recipientDriverID == nil ||
+                    inspection.recipientDriverID == driver.id
+                ) &&
+                !(inspection.notes ?? "")
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines
+                    )
+                    .isEmpty
+            }
+            .sorted {
+                $0.checkedAt > $1.checkedAt
+            }
     }
 
     private func activeMaps(for driver: CrewDriver) -> [DriverMapAssignment] {

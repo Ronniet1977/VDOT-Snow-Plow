@@ -1,5 +1,6 @@
 
 import SwiftUI
+import Combine
 
 struct AdminMapProgressView: View {
     let adminName: String
@@ -11,9 +12,12 @@ struct AdminMapProgressView: View {
     
     @StateObject private var progressStore =
     MapProgressStore()
+    @StateObject private var noteAcknowledgementStore =
+        MapReviewNoteAcknowledgementStore.shared
     
     @State private var currentStorm: Storm?
     @State private var checks: [UUID: MapReviewInspection] = [:]
+    @State private var inspectionHistory: [UUID: [MapReviewInspection]] = [:]
     @State private var historyError: String?
     @State private var refreshID = UUID()
     @State private var isLoading = true
@@ -122,6 +126,15 @@ struct AdminMapProgressView: View {
             .listRowBackground(Color.clear)
 
             MapSyncWarning(store: assignmentStore)
+            if selectedFilter != .finished,
+               let historyError {
+                Label(
+                    historyError,
+                    systemImage: "exclamationmark.triangle"
+                )
+                .foregroundStyle(.orange)
+            }
+
             if selectedFilter == .finished {
                 finishedSection
             } else {
@@ -220,6 +233,37 @@ struct AdminMapProgressView: View {
         .task(id: phase) {
             if phase == .active { await refresh() }
         }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: .mapReviewNoteAcknowledgementNotificationReceived
+            )
+            .receive(on: RunLoop.main)
+        ) { _ in
+
+            Task {
+
+                print("🔄 Refreshing driver note acknowledgements")
+
+                for attempt in 1...4 {
+
+                    await noteAcknowledgementStore.syncFromCloud()
+
+                    print(
+                        "🔎 Note acknowledgement refresh attempt:",
+                        attempt
+                    )
+
+                    if attempt < 4 {
+
+                        try? await Task.sleep(
+                            for: .seconds(2)
+                        )
+                    }
+                }
+
+                print("✅ Driver note acknowledgements refreshed")
+            }
+        }
         .onChange(of: selectedFilter) { _, _ in
             Task { await refresh() }
         }
@@ -236,8 +280,73 @@ struct AdminMapProgressView: View {
         let done = stages.filter { $0 == .done }.count
         return DisclosureGroup {
             ForEach(ids, id: \.self) { id in
-                LabeledContent(driverName(id), value: self.stage(for: id, on: map).rawValue)
+
+                VStack(alignment: .leading, spacing: 8) {
+
+                    LabeledContent(
+                        driverName(id),
+                        value: self.stage(for: id, on: map).rawValue
+                    )
                     .font(.subheadline)
+
+                    ForEach(
+                        activeAssignments.filter {
+                            $0.stormID == map.stormID &&
+                            $0.mapNumber == map.mapNumber &&
+                            $0.driverID == id
+                        }
+                    ) { assignment in
+
+                        ForEach(inspectionHistory[assignment.id] ?? []) { inspection in
+
+                            if let notes = inspection.notes,
+                               !notes.trimmingCharacters(
+                                   in: .whitespacesAndNewlines
+                               ).isEmpty {
+
+                                VStack(alignment: .leading, spacing: 5) {
+
+                                    Label(
+                                        "Supervisor Notes",
+                                        systemImage: "note.text"
+                                    )
+                                    .font(.subheadline.bold())
+
+                                    Text(notes)
+                                        .font(.subheadline)
+
+                                    Text("Check: \(inspection.progress.rawValue)")
+                                        .font(.caption)
+
+                                    Text(
+                                        inspection.checkedAt.formatted(
+                                            date: .abbreviated,
+                                            time: .shortened
+                                        )
+                                    )
+                                    .font(.caption)
+
+                                    if inspection.notifyDriver == true {
+                                        Label(
+                                            "Driver notification requested",
+                                            systemImage: "bell"
+                                        )
+                                        .font(.caption)
+                                    }
+
+                                    noteAcknowledgementStatus(
+                                        for: inspection,
+                                        driverID: id
+                                    )
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    }
+                }
             }
             Button("Clear entire map", role: .destructive) { mapToClear = map }
                 .buttonStyle(.bordered)
@@ -312,6 +421,54 @@ struct AdminMapProgressView: View {
                     } else {
                         Text("Supervisor check unavailable")
                     }
+                    ForEach(inspectionHistory[item.id] ?? []) { inspection in
+
+                        if let notes = inspection.notes,
+                           !notes.trimmingCharacters(
+                               in: .whitespacesAndNewlines
+                           ).isEmpty {
+
+                            VStack(alignment: .leading, spacing: 5) {
+
+                                Label(
+                                    "Supervisor Notes",
+                                    systemImage: "note.text"
+                                )
+                                .font(.subheadline.bold())
+
+                                Text(notes)
+                                    .font(.subheadline)
+
+                                Text("Check: \(inspection.progress.rawValue)")
+                                    .font(.caption)
+
+                                Text(
+                                    inspection.checkedAt.formatted(
+                                        date: .abbreviated,
+                                        time: .shortened
+                                    )
+                                )
+                                .font(.caption)
+
+                                if inspection.notifyDriver == true {
+                                    Label(
+                                        "Driver notification requested",
+                                        systemImage: "bell"
+                                    )
+                                    .font(.caption)
+                                }
+
+                                noteAcknowledgementStatus(
+                                    for: inspection,
+                                    driverID: item.driverID
+                                )
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
                     if let date = item.completedAt {
                         Text(date.formatted(date: .abbreviated, time: .shortened))
                         if assignmentStore.recordedFinishDate(item.id) == date,
@@ -338,14 +495,92 @@ struct AdminMapProgressView: View {
         .listRowBackground(Color(red: 0.34, green: 0.17, blue: 0.56))
     }
 
+    @ViewBuilder
+    private func noteAcknowledgementStatus(
+        for inspection: MapReviewInspection,
+        driverID: UUID
+    ) -> some View {
+
+        if inspection.notifyDriver == true {
+
+            if let acknowledgement =
+                noteAcknowledgementStore.acknowledgement(
+                    for: inspection.id,
+                    assignmentID: inspection.assignmentID,
+                    driverID: driverID
+                ) {
+
+                Label(
+                    "Acknowledged by driver",
+                    systemImage: "checkmark.circle.fill"
+                )
+                .font(.caption.bold())
+
+                Text(
+                    acknowledgement.acknowledgedAt.formatted(
+                        date: .abbreviated,
+                        time: .shortened
+                    )
+                )
+                .font(.caption)
+
+            } else if !noteAcknowledgementStore.hasLoaded ||
+                        noteAcknowledgementStore.refreshFailed {
+
+                Label(
+                    "Acknowledgement status unavailable",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.caption)
+
+            } else {
+
+                Label(
+                    "Awaiting driver acknowledgement",
+                    systemImage: "clock"
+                )
+                .font(.caption)
+            }
+        }
+    }
+
     private func refresh() async {
         let token = UUID()
         refreshID = token
         isLoading = true
         defer { if refreshID == token { isLoading = false } }
         await assignmentStore.syncFromCloud()
+        await noteAcknowledgementStore.syncFromCloud()
+
+        guard token == refreshID else {
+            return
+        }
         if selectedFilter != .finished {
             await progressStore.syncFromCloud()
+
+            do {
+                let allInspections = try await
+                    CloudMapReviewInspectionService.shared
+                        .fetchInspections()
+
+                guard token == refreshID else { return }
+
+                inspectionHistory = Dictionary(
+                    grouping: allInspections.sorted {
+                        $0.checkedAt > $1.checkedAt
+                    },
+                    by: \.assignmentID
+                )
+
+                historyError = nil
+
+            } catch {
+                if token == refreshID {
+                    historyError =
+                        "Supervisor notes may be out of date."
+                }
+            }
+
             return
         }
         do {
@@ -353,11 +588,29 @@ struct AdminMapProgressView: View {
             guard token == refreshID else { return }
             currentStorm = storms.first { $0.isActive && $0.storm.end == nil }?.storm
             historyError = nil
-            guard currentStorm != nil else { checks = [:]; return }
+            guard currentStorm != nil else {
+                checks = [:]
+                inspectionHistory = [:]
+                return
+            }
+
             let requests = try await CloudMapReviewRequestService.shared.fetchRequests()
-            let inspections = MapReviewRequest.currentInspections(requests: requests,
-                inspections: try await CloudMapReviewInspectionService.shared.fetchInspections())
+
+            let allInspections = try await CloudMapReviewInspectionService.shared.fetchInspections()
+
+            let inspections = MapReviewRequest.currentInspections(
+                requests: requests,
+                inspections: allInspections
+            )
+
             guard token == refreshID else { return }
+
+            inspectionHistory = Dictionary(
+                grouping: allInspections.sorted {
+                    $0.checkedAt > $1.checkedAt
+                },
+                by: \.assignmentID
+            )
             checks = Dictionary(inspections.map { ($0.assignmentID, $0) },
                                 uniquingKeysWith: { $0.checkedAt > $1.checkedAt ? $0 : $1 })
         } catch {
